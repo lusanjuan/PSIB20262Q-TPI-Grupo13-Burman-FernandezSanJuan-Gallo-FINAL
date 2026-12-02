@@ -1,2 +1,2 @@
-metodo,ventana,tolerancia
-Region growing,200,25
+metodo,ventana,parametro
+Region growing,200,25.0

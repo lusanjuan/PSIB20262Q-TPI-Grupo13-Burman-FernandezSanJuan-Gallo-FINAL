@@ -34,7 +34,7 @@ if not os.path.exists(RUTA_PARAMETROS):
 _parametros = pd.read_csv(RUTA_PARAMETROS).iloc[0]
 METODO = str(_parametros["metodo"])
 LADO = int(_parametros["ventana"])
-TOLERANCIA = float(_parametros["tolerancia"])
+TOLERANCIA = float(_parametros["parametro"])   # tolerancia del region growing (columna "parametro")
 
 # Umbral de la interfaz: probabilidad >= 0,5 -> maligna. Como la regresión
 # logística se entrena con class_weight="balanced" (benignas y malignas pesan lo

@@ -6,21 +6,19 @@
 # la imagen y el clic. La máscara se usa en paso5_segmentacion.py únicamente
 # para simular el clic y para evaluar.
 #
-# Los 3 métodos trabajan sobre la imagen filtrada con Lee (paso 4), recortada
+# Los 2 métodos trabajan sobre la imagen filtrada con Lee (paso 4), recortada
 # en una ventana cuadrada alrededor del clic:
-#   a) Region growing -> familia: crecimiento de regiones
-#   b) Otsu           -> familia: umbralización
-#   c) k-means (2 grupos) -> familia: agrupamiento (clustering)
+#   a) Region growing -> crece desde el clic (parámetro: tolerancia)
+#   b) Random Walker  -> semillas de lesión y de fondo (parámetro: beta)
 
 import numpy as np
 import cv2
 from scipy import ndimage
-from scipy.cluster.vq import kmeans2
-from skimage.filters import threshold_otsu
 from skimage.morphology import disk
+from skimage.segmentation import random_walker
 
-METODOS = ["Region growing", "Otsu", "k-means"]
-USA_TOLERANCIA = ["Region growing"]
+METODOS = ["Region growing", "Random Walker"]
+NOMBRE_PARAMETRO = {"Region growing": "tolerancia", "Random Walker": "beta"}
 
 
 def ventana_alrededor(forma, clic, lado):
@@ -55,32 +53,35 @@ def region_growing(img, clic, tolerancia):
 
 
 # ---------------------------------------------------------------------------
-# b) Otsu (familia: umbralización).
-# Elige automáticamente el umbral de brillo que mejor separa los píxeles de la
-# ventana en dos grupos (el que hace que cada grupo sea lo más parejo posible
-# por dentro). Nos quedamos con el lado del umbral donde cae el clic.
-# Es un umbral global (uno solo para toda la ventana): no mira vecindad.
+# b) Random Walker.
+# Se marcan semillas: la lesión (un disco de radio 3 px alrededor del clic) y
+# el fondo (el marco de 2 px de la ventana). Para cada píxel sin marcar se
+# calcula a qué semilla es más probable llegar primero "caminando" al azar
+# entre vecinos, y el píxel se asigna a esa. Pasar entre dos vecinos de gris
+# muy distinto es difícil, así que el caminante casi no cruza los bordes
+# fuertes y el corte entre lesión y fondo cae justo en los bordes.
+# beta = cuánto cuesta cruzar un cambio de gris (más alto = los bordes frenan más).
+# Necesita beta alto: la semilla de lesión es chica (un disco de radio 3) y la
+# de fondo rodea toda la ventana, así que con beta bajo el fondo "invade" la
+# lesión (casi todo queda más cerca del marco); al subir beta, los bordes la frenan.
+# skimage usa peso = exp(−beta · salto² / (10 · desvío de la ventana)) y no
+# pasa la imagen a 0–1: le pasamos la ventana ÷ 255 para que beta tenga la
+# escala habitual (con grises de 0 a 255, cualquier salto ya sería un muro).
+# La ventana ya viene recortada a la imagen (ventana_alrededor), así que el
+# marco de fondo siempre cae sobre píxeles que existen.
 # ---------------------------------------------------------------------------
-def otsu_lado_clic(img, clic):
-    umbral = threshold_otsu(img)
-    if img[clic] > umbral:
-        return img > umbral
-    return img <= umbral
+RADIO_SEMILLA = 3
+MARCO = 2
 
 
-# ---------------------------------------------------------------------------
-# c) k-means con 2 grupos (familia: agrupamiento / clustering).
-# Reparte los píxeles de la ventana en 2 grupos según su gris: cada píxel va
-# al grupo cuyo promedio está más cerca, y los promedios se recalculan hasta
-# que no cambian. El grupo de la lesión es el grupo al que pertenece el clic.
-# Con una sola característica (el gris) se parece a un umbral, pero el corte
-# sale de los promedios de los grupos y no de la varianza dentro de cada uno.
-# ---------------------------------------------------------------------------
-def kmeans_lado_clic(img, clic):
-    X = img.reshape(-1, 1).astype(float)
-    _, etiquetas = kmeans2(X, 2, seed=13, minit="++")
-    etiquetas = etiquetas.reshape(img.shape)
-    return etiquetas == etiquetas[clic]
+def random_walker_desde_clic(img, clic, beta):
+    semillas = np.zeros(img.shape, dtype=int)     # 0 = sin etiqueta: decide el algoritmo
+    semillas[:MARCO, :] = semillas[-MARCO:, :] = 2  # 2 = fondo (marco de la ventana)
+    semillas[:, :MARCO] = semillas[:, -MARCO:] = 2
+    y, x = np.ogrid[:img.shape[0], :img.shape[1]]
+    semillas[(y - clic[0]) ** 2 + (x - clic[1]) ** 2 <= RADIO_SEMILLA ** 2] = 1   # 1 = lesión (pisa al marco)
+    etiquetas = random_walker(img / 255, semillas, beta=beta)
+    return etiquetas == 1
 
 
 # ---------------------------------------------------------------------------
@@ -99,14 +100,13 @@ def refinar(mascara, clic):
     return etiquetas == etiquetas[clic]
 
 
-def segmentar(metodo, img, clic, tolerancia=None):
-    """Segmenta con uno de los 3 métodos. `img` es la ventana de la imagen
+def segmentar(metodo, img, clic, parametro):
+    """Segmenta con uno de los 2 métodos. `img` es la ventana de la imagen
     filtrada con Lee y `clic` está en coordenadas de la ventana.
+    `parametro` = tolerancia (region growing) o beta (Random Walker).
     Devuelve la máscara ya refinada."""
     if metodo == "Region growing":
-        cruda = region_growing(img, clic, tolerancia)
-    elif metodo == "Otsu":
-        cruda = otsu_lado_clic(img, clic)
-    elif metodo == "k-means":
-        cruda = kmeans_lado_clic(img, clic)
+        cruda = region_growing(img, clic, parametro)
+    elif metodo == "Random Walker":
+        cruda = random_walker_desde_clic(img, clic, parametro)
     return refinar(cruda, clic)
