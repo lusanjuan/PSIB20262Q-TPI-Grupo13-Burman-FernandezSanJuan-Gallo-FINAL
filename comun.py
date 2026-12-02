@@ -1,6 +1,7 @@
 # comun.py
 # Cosas que usan varios pasos: la tabla de imágenes, la función para cargarlas,
-# los grupos de imágenes repetidas (paso 1) y las imágenes limpias (paso 2).
+# los grupos de imágenes repetidas (paso 1), la separación en ajuste y
+# evaluación (pasos 4 y 5) y las imágenes limpias (paso 2).
 # Se importa así:  from comun import armar_tabla, cargar, agregar_grupos, cargar_limpia
 
 import os
@@ -79,6 +80,38 @@ def agregar_grupos(df):
         raise ValueError("Hay imágenes sin grupo: volvé a correr paso1_exploracion.py")
     df = df[~df["excluir"].astype(bool)].drop(columns="excluir")
     return df.rename(columns={"grupo_repetidas": "grupo"}).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
+# Separación en ajuste (30 %) y evaluación (70 %) de las imágenes con lesión.
+# - Estratificada por clase: la misma proporción de benignas y malignas en
+#   cada parte. Semilla 13.
+# - Se reparten GRUPOS de imágenes repetidas (paso 1), no imágenes sueltas:
+#   si dos copias de la misma ecografía cayeran una en ajuste y otra en
+#   evaluación, los parámetros se elegirían con una imagen que después se evalúa.
+# - Los parámetros se eligen SOLO con ajuste y los resultados se reportan SOLO
+#   con evaluación: si se eligieran y evaluaran con las mismas imágenes, el
+#   resultado saldría optimista.
+# Recibe la tabla de imágenes con lesión (con la columna 'grupo') y le agrega
+# la columna 'subconjunto' ("ajuste" o "evaluación").
+# Con las 630 imágenes con lesión: 189 de ajuste (128 benignas y 61 malignas)
+# y 441 de evaluación.
+# ---------------------------------------------------------------------------
+def separar_ajuste_evaluacion(df):
+    df = df.copy()
+    rng = np.random.default_rng(13)
+    df["subconjunto"] = "evaluación"
+    for clase in ["benign", "malignant"]:
+        grupos = rng.permutation(df.loc[df["clase"] == clase, "grupo"].unique())
+        meta = round(0.3 * (df["clase"] == clase).sum())    # 30 % de las imágenes de la clase
+        en_ajuste = 0
+        for grupo in grupos:
+            if en_ajuste >= meta:
+                break
+            filas_grupo = df.index[df["grupo"] == grupo]
+            df.loc[filas_grupo, "subconjunto"] = "ajuste"
+            en_ajuste += len(filas_grupo)
+    return df
 
 
 # ---------------------------------------------------------------------------

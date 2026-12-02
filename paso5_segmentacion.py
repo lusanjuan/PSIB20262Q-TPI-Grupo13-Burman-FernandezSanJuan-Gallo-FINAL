@@ -36,7 +36,7 @@ from PIL import Image
 from scipy import ndimage
 from scipy.stats import wilcoxon, mannwhitneyu
 
-from comun import armar_tabla, agregar_grupos, cargar_limpia
+from comun import armar_tabla, agregar_grupos, cargar_limpia, separar_ajuste_evaluacion
 from filtros import filtro_lee, ruido_para_lee
 from segmentacion import segmentar, ventana_alrededor, METODOS, USA_TOLERANCIA
 
@@ -124,13 +124,9 @@ def segmentar_completa(metodo, con_lee, clic, lado, tolerancia):
 # - Lesión de referencia: la mancha de la máscara que contiene el clic (si la
 #   imagen tiene varias lesiones, solo se evalúa la que se clickeó).
 # - Separación en ajuste (30 %) y evaluación (70 %), estratificada por clase
-#   (la misma proporción de benignas y malignas en cada parte), semilla 13.
-#   Se reparten GRUPOS de imágenes repetidas (paso 1), no imágenes sueltas:
-#   si dos copias de la misma ecografía cayeran una en ajuste y otra en
-#   evaluación, los parámetros se elegirían con una imagen que después se evalúa.
-#   Los parámetros se eligen SOLO con ajuste y los resultados se reportan SOLO
-#   con evaluación: si se eligieran y evaluaran con las mismas imágenes, el
-#   resultado saldría optimista.
+#   y por grupos de repetidas, semilla 13 (separar_ajuste_evaluacion en
+#   comun.py, la misma que usa el paso 4). Los parámetros se eligen SOLO con
+#   ajuste y los resultados se reportan SOLO con evaluación.
 # - La imagen entera se filtra con Lee (como en el paso 4) y después todos los
 #   métodos trabajan dentro de una ventana cuadrada centrada en el clic.
 # Figura (01): en una imagen de ejemplo, el clic, la lesión de referencia y
@@ -147,18 +143,7 @@ def clic_y_referencia(lesion):
     return clic, referencia
 
 
-rng = np.random.default_rng(13)
-df["subconjunto"] = "evaluación"
-for clase in ["benign", "malignant"]:
-    grupos = rng.permutation(df.loc[df["clase"] == clase, "grupo"].unique())
-    meta = round(0.3 * (df["clase"] == clase).sum())    # 30 % de las imágenes de la clase
-    en_ajuste = 0
-    for grupo in grupos:
-        if en_ajuste >= meta:
-            break
-        filas_grupo = df.index[df["grupo"] == grupo]
-        df.loc[filas_grupo, "subconjunto"] = "ajuste"
-        en_ajuste += len(filas_grupo)
+df = separar_ajuste_evaluacion(df)
 
 print(pd.crosstab(df["clase"], df["subconjunto"], margins=True, margins_name="total").to_string())
 grupos_en_ambos = df.groupby("grupo")["subconjunto"].nunique().gt(1).sum()
