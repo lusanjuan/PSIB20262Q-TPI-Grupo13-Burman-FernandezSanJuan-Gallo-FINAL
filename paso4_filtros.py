@@ -356,7 +356,7 @@ guardar_figura("02b_textura_glcm.png")
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 3. Efecto de Lee (figura)")
 
-ID_EFECTO = "benign (38)"
+ID_EFECTO = "benign (1)"
 MEDIO_ZOOM = 40   # recorte de 81 x 81 px
 limpia, lesion, mascara_marcas = cargar_limpia(df[df["id"] == ID_EFECTO].iloc[0], con_marcas=True)
 versiones, _ = versiones_de(limpia, mascara_marcas)
