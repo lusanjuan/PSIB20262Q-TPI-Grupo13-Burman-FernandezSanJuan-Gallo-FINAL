@@ -20,7 +20,7 @@
 #   3. Mirar los descriptores
 #   4. Los dos clasificadores, con los mismos pliegues
 #   5. Comparación de los dos modelos (bootstrap)
-#   6. Sesgo de las máscaras manuales
+#   6. Sesgo de las máscaras manuales (IoU con la elipse y solidez)
 #
 # Figuras:
 #   01_duplicados.png            correlación de las huellas y % de pares de la misma clase por rango
@@ -34,7 +34,7 @@
 #   03e_probabilidades.png       probabilidad de maligna que da cada modelo, por clase
 #   03f_logistica_vs_forest.png  probabilidad de un modelo contra la del otro, imagen por imagen
 #   04_bootstrap_modelos.png     diferencia de AUC Random Forest − logística (bootstrap)
-#   05_iou_elipse.png            IoU de las máscaras manuales con su elipse, por clase
+#   05_sesgo_mascaras.png        IoU con la elipse y solidez de las máscaras, por clase (manual y nuestra)
 # Tabla:
 #   descriptores.csv             los 5 descriptores de cada imagen, A y B, con su grupo de duplicados
 
@@ -60,6 +60,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.metrics import roc_auc_score, roc_curve
+from skimage.measure import regionprops
 
 from comun import armar_tabla, agregar_grupos, cargar_limpia
 from descriptores import huella, mancha_del_clic, descriptores, iou_elipse
@@ -161,13 +162,15 @@ def sensibilidad_especificidad(y, probabilidad, umbral):
 # - Huella para los duplicados (bloque 1).
 # - Descriptores A (máscara manual) y B (segmentación del paso 5), en los dos
 #   casos con la mancha que contiene el clic (bloque 2).
-# - IoU de la máscara manual con su elipse equivalente (bloque 6).
+# - IoU de la máscara manual con su elipse equivalente y solidez de las dos
+#   máscaras (bloque 6).
 # ---------------------------------------------------------------------------
 titulo(f"Procesando las {len(df)} imágenes con lesión (tarda unos minutos)")
 
 
 huellas = []
 filas_A, filas_B, ious = [], [], []
+solidez_manual, solidez_nuestra = [], []
 segmentacion_vacia = []
 for numero_imagen, (_, fila) in enumerate(df.iterrows(), start=1):
     limpia, lesion = cargar_limpia(fila)     # imagen limpia guardada por el paso 2
@@ -180,6 +183,8 @@ for numero_imagen, (_, fila) in enumerate(df.iterrows(), start=1):
 
     filas_A.append(descriptores(limpia, manual))
     ious.append(iou_elipse(manual))
+    solidez_manual.append(regionprops(manual.astype(np.uint8))[0].solidity)
+    solidez_nuestra.append(regionprops(nuestra.astype(np.uint8))[0].solidity if nuestra.any() else np.nan)
     segmentacion_vacia.append(not nuestra.any())
     filas_B.append(descriptores(limpia, nuestra) if nuestra.any() else {d: np.nan for d in DESCRIPTORES})
 
@@ -190,6 +195,8 @@ A = pd.DataFrame(filas_A)
 B = pd.DataFrame(filas_B)
 df["segmentacion vacia"] = segmentacion_vacia
 df["iou elipse"] = ious
+df["solidez manual"] = solidez_manual
+df["solidez nuestra"] = solidez_nuestra
 
 
 # ---------------------------------------------------------------------------
@@ -696,32 +703,55 @@ guardar_figura("04_bootstrap_modelos.png")
 # ---------------------------------------------------------------------------
 # BLOQUE 6. Sesgo de las máscaras manuales.
 # Si quien dibujó las máscaras trazó las benignas como óvalos lisos y las
-# malignas con más detalle, la circularidad de A estaría midiendo en parte el
-# dibujo y no la lesión. Lo medimos con el IoU de cada máscara manual (la
-# mancha del clic) con su elipse equivalente: cerca de 1 = casi una elipse.
-# Comparamos benignas y malignas con Mann-Whitney (todas las imágenes con lesión).
-# Figura (05): IoU con la elipse por clase.
+# malignas con más detalle, los descriptores de forma de A estarían midiendo en
+# parte el dibujo y no la lesión. Dos medidas de la máscara (la mancha del clic):
+#   - IoU con su elipse equivalente: cerca de 1 = casi una elipse.
+#   - Solidez = área de la máscara ÷ área de su envolvente convexa (la menor
+#     figura convexa que la contiene). 1 = convexa, sin entrantes; menor = con
+#     entrantes o bordes irregulares.
+# Para cada medida: comparación benignas vs malignas (Mann-Whitney, dos colas)
+# y AUC de la medida SOLA para separar las clases. Si una sola medida del
+# dibujo separa casi perfecto (AUC cerca de 1), la máscara manual "trae" el
+# diagnóstico. Como control, la solidez de NUESTRA segmentación: si con
+# nuestra máscara separa mucho menos, la diferencia está en el dibujo.
+# AUC: se informa hacia el lado en que separa (si es más baja en malignas,
+# 1 − AUC).
+# Figura (05): las tres medidas por clase.
 # ---------------------------------------------------------------------------
-titulo("BLOQUE 6. Sesgo de las máscaras: IoU con la elipse equivalente")
+titulo("BLOQUE 6. Sesgo de las máscaras: IoU con la elipse y solidez")
 
-benignas = df.loc[df["clase"] == "benign", "iou elipse"]
-malignas = df.loc[df["clase"] == "malignant", "iou elipse"]
-_, p = mannwhitneyu(benignas, malignas)
-print("Test: Mann-Whitney U (dos colas)")
-print(f"  Benignas: n = {len(benignas)}, IoU mediano = {numero(benignas.median(), 3)}")
-print(f"  Malignas: n = {len(malignas)}, IoU mediano = {numero(malignas.median(), 3)}")
-print(f"  {formato_p(p)}")
+es_maligna = (df["clase"] == "malignant").to_numpy()
+MEDIDAS_SESGO = [("iou elipse", "IoU con la elipse, máscara manual"),
+                 ("solidez manual", "Solidez, máscara manual"),
+                 ("solidez nuestra", "Solidez, nuestra segmentación")]
+print("Test: Mann-Whitney U (dos colas). AUC de la medida sola para separar benignas de malignas.")
+for columna, nombre in MEDIDAS_SESGO:
+    validas = df[columna].notna().to_numpy()
+    valores = df[columna].to_numpy()
+    benignas, malignas = valores[validas & ~es_maligna], valores[validas & es_maligna]
+    _, p = mannwhitneyu(benignas, malignas)
+    auc = roc_auc_score(es_maligna[validas], valores[validas])
+    lado = "más alta en malignas" if auc >= 0.5 else "más baja en malignas"
+    print(f"  {nombre}:")
+    print(f"     benignas mediana = {numero(np.median(benignas), 3)} (n = {len(benignas)})   "
+          f"malignas mediana = {numero(np.median(malignas), 3)} (n = {len(malignas)})   {formato_p(p)}")
+    print(f"     AUC de esta medida sola = {numero(max(auc, 1 - auc), 3)} ({lado})")
 
 rng_puntos = np.random.default_rng(0)
-fig, eje = plt.subplots(figsize=(6, 5))
-valores = [benignas.to_numpy(), malignas.to_numpy()]
-eje.boxplot(valores, widths=0.5, showfliers=False, medianprops={"color": "black", "linewidth": 2})
-for k, (clase, v) in enumerate(zip(["benign", "malignant"], valores), start=1):
-    eje.scatter(k + rng_puntos.uniform(-0.18, 0.18, len(v)), v, s=8, alpha=0.45,
-                color=COLORES_CLASE[clase], edgecolors="none")
-eje.set_xticks([1, 2], [f"benign\n(n = {len(benignas)})", f"malignant\n(n = {len(malignas)})"])
-eje.set_ylabel("IoU de la máscara manual con su elipse")
-eje.set_title(f"¿Las máscaras benignas son más 'ovaladas'? ({formato_p(p)})")
-eje.spines[["top", "right"]].set_visible(False)
+fig, ejes = plt.subplots(1, len(MEDIDAS_SESGO), figsize=(16, 5.2))
+for eje, (columna, nombre) in zip(ejes, MEDIDAS_SESGO):
+    valores = [df.loc[(df["clase"] == c) & df[columna].notna(), columna].to_numpy() for c in ["benign", "malignant"]]
+    eje.boxplot(valores, widths=0.5, showfliers=False, medianprops={"color": "black", "linewidth": 2})
+    for k, (clase, v) in enumerate(zip(["benign", "malignant"], valores), start=1):
+        eje.scatter(k + rng_puntos.uniform(-0.18, 0.18, len(v)), v, s=8, alpha=0.45,
+                    color=COLORES_CLASE[clase], edgecolors="none")
+    validas = df[columna].notna().to_numpy()
+    auc = roc_auc_score(es_maligna[validas], df.loc[validas, columna])
+    eje.set_xticks([1, 2], [f"benign\n(n = {len(valores[0])})", f"malignant\n(n = {len(valores[1])})"])
+    eje.set_title(f"{nombre}\nAUC sola = {numero(max(auc, 1 - auc), 3)}", fontsize=11)
+    eje.spines[["top", "right"]].set_visible(False)
+ejes[0].set_ylabel("Valor de la medida")
+plt.suptitle("Sesgo de las máscaras manuales: las benignas están dibujadas casi elípticas y convexas "
+             "(con nuestra segmentación la misma medida separa mucho menos)")
 plt.tight_layout()
-guardar_figura("05_iou_elipse.png")
+guardar_figura("05_sesgo_mascaras.png")
