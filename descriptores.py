@@ -1,16 +1,13 @@
 # descriptores.py
 # Funciones para el paso 6: huella para buscar duplicados, los 5 descriptores
-# de la lesión, la textura wavelet (sexto descriptor) y la elipse equivalente
-# de una máscara.
-# Se importa así:  from descriptores import (huella, mancha_del_clic, descriptores,
-#                                           textura_wavelet, energias_wavelet, iou_elipse)
+# de la lesión y la elipse equivalente de una máscara.
+# Se importa así:  from descriptores import huella, mancha_del_clic, descriptores, iou_elipse
 #
 # Los descriptores se calculan sobre la imagen limpia SIN filtrar: el paso 4
 # mostró que Lee no mejora la textura, y así medimos los grises originales.
 
 import numpy as np
 import cv2
-import pywt
 from scipy import ndimage
 from skimage.feature import graycomatrix, graycoprops
 from skimage.measure import regionprops
@@ -63,66 +60,11 @@ def homogeneidad_glcm(imagen, region):
 # ---------------------------------------------------------------------------
 # Anillo de tejido alrededor de la lesión: de 5 a 20 px por fuera del borde,
 # dentro del abanico. Los 5 px de margen evitan medir el borde mismo.
-# Lo usan la ecogenicidad, la homogeneidad y la textura wavelet.
+# Lo usan la ecogenicidad y la homogeneidad.
 # ---------------------------------------------------------------------------
 def anillo_alrededor(img, lesion):
     distancia = ndimage.distance_transform_edt(~lesion)
     return (distancia >= 5) & (distancia <= 20) & abanico(img)
-
-
-# ---------------------------------------------------------------------------
-# Textura wavelet (la técnica novedosa, usada como descriptor).
-# Transformada wavelet estacionaria 2D (pywt.swt2): como la del filtro del
-# paso 4, separa la imagen en detalles de distintas escalas, pero SIN
-# submuestrear, así cada nivel tiene el mismo tamaño que la imagen y se puede
-# medir dentro de la máscara.
-#   - Wavelet "sym4", la misma familia que el filtro wavelet del paso 4.
-#   - 3 niveles: el 1 ve detalles de ~2 px (el grano del speckle), el 2 de
-#     ~4 px y el 3 de ~8 px (estructuras internas: ecos, tabiques, zonas
-#     heterogéneas).
-#   - En cada nivel, energía de detalle = H² + V² + D² (horizontal, vertical
-#     y diagonal) en cada píxel.
-# Descriptor = energía de los niveles 2 y 3 dentro de la lesión ÷ la del
-# anillo. Mayor que 1 = la lesión es más heterogénea que su entorno a escala
-# de 4 a 8 px.
-# Por qué niveles 2 y 3: el nivel 1 es casi todo speckle (y la GLCM, con
-# vecinos a 1 px, ya mira esa escala). Así la wavelet agrega información a
-# una escala que ningún otro descriptor mira.
-# Como la imagen está comprimida con un logaritmo (paso 3), un cambio de
-# ganancia solo suma una constante, y los detalles no cambian: el descriptor
-# no depende de la ganancia. Además es un cociente contra el anillo.
-# Para no medir el salto del borde, la lesión se erosiona 3 px (salvo que
-# quede muy chica).
-# ---------------------------------------------------------------------------
-WAVELET_TEXTURA = "sym4"
-NIVELES_TEXTURA = 3
-
-
-def energias_wavelet(img):
-    """Devuelve una lista con el mapa de energía de detalle de cada nivel,
-    del 1 (fino) al 3 (grueso), del mismo tamaño que img."""
-    multiplo = 2 ** NIVELES_TEXTURA      # swt2 pide lados múltiplos de 2^niveles
-    alto, ancho = img.shape
-    x = np.pad(img.astype(float), ((0, -alto % multiplo), (0, -ancho % multiplo)), mode="reflect")
-    coeficientes = pywt.swt2(x, WAVELET_TEXTURA, level=NIVELES_TEXTURA)   # del más grueso al más fino
-    energias = [(cH ** 2 + cV ** 2 + cD ** 2)[:alto, :ancho] for _, (cH, cV, cD) in coeficientes]
-    return energias[::-1]
-
-
-def textura_wavelet(img, lesion):
-    anillo = anillo_alrededor(img, lesion)
-    # Recorte alrededor de lesión + anillo, con 16 px de margen para que el
-    # borde del recorte no afecte la transformada
-    filas, columnas = np.where(lesion | anillo)
-    recorte = (slice(max(filas.min() - 16, 0), filas.max() + 17),
-               slice(max(columnas.min() - 16, 0), columnas.max() + 17))
-    energias = energias_wavelet(img[recorte])
-    gruesa = energias[1] + energias[2]                # niveles 2 y 3
-
-    interior = ndimage.binary_erosion(lesion, iterations=3)
-    if interior.sum() < 50:
-        interior = lesion
-    return gruesa[interior[recorte]].mean() / gruesa[anillo[recorte]].mean()
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 # paso6_clasificador.py
-# Clasificar las lesiones en benignas y malignas con 6 descriptores y dos
+# Clasificar las lesiones en benignas y malignas con 5 descriptores y dos
 # modelos de aprendizaje automático distintos:
 #   - regresión logística (lineal: suma pesada de los descriptores);
 #   - Random Forest (no lineal: muchos árboles de decisión que votan).
@@ -16,30 +16,27 @@
 #
 # Bloques:
 #   1. Duplicados (para que la validación cruzada no los separe)
-#   2. Descriptores (los 5 de antes + la textura wavelet)
+#   2. Descriptores
 #   3. Mirar los descriptores
 #   4. Los dos clasificadores, con los mismos pliegues
 #   5. Comparación de los dos modelos (bootstrap)
-#   6. Qué aporta la textura wavelet
-#   7. Sesgo de las máscaras manuales
+#   6. Sesgo de las máscaras manuales
 #
 # Figuras:
 #   01_duplicados.png            correlación de las huellas y % de pares de la misma clase por rango
-#   02_wavelet_ejemplo.png       energía wavelet por nivel en una benigna y una maligna
-#   03_boxplots.png              cada descriptor por clase, A y B
-#   03b_correlacion_descriptores.png  correlación de Spearman entre descriptores, A y B
-#   03c_A_vs_B.png               cada descriptor con la máscara manual contra con nuestra segmentación
-#   04_roc.png                   curvas ROC de los dos modelos, A y B
-#   04b_importancia.png          importancia por permutación de cada descriptor, los dos modelos
-#   04c_coeficientes_logistica.png  peso de cada descriptor en la regresión logística, A y B
-#   04d_matrices_confusion.png   aciertos y errores con el umbral de sensibilidad >= 0,9
-#   04e_probabilidades.png       probabilidad de maligna que da cada modelo, por clase
-#   04f_logistica_vs_forest.png  probabilidad de un modelo contra la del otro, imagen por imagen
-#   05_bootstrap_modelos.png     diferencia de AUC Random Forest − logística (bootstrap)
-#   06_aporte_wavelet.png        AUC con y sin la textura wavelet, pliegue por pliegue
-#   07_iou_elipse.png            IoU de las máscaras manuales con su elipse, por clase
+#   02_boxplots.png              cada descriptor por clase, A y B
+#   02b_correlacion_descriptores.png  correlación de Spearman entre descriptores, A y B
+#   02c_A_vs_B.png               cada descriptor con la máscara manual contra con nuestra segmentación
+#   03_roc.png                   curvas ROC de los dos modelos, A y B
+#   03b_importancia.png          importancia por permutación de cada descriptor, los dos modelos
+#   03c_coeficientes_logistica.png  peso de cada descriptor en la regresión logística, A y B
+#   03d_matrices_confusion.png   aciertos y errores con el umbral de sensibilidad >= 0,9
+#   03e_probabilidades.png       probabilidad de maligna que da cada modelo, por clase
+#   03f_logistica_vs_forest.png  probabilidad de un modelo contra la del otro, imagen por imagen
+#   04_bootstrap_modelos.png     diferencia de AUC Random Forest − logística (bootstrap)
+#   05_iou_elipse.png            IoU de las máscaras manuales con su elipse, por clase
 # Tabla:
-#   descriptores.csv             los 6 descriptores de cada imagen, A y B, con su grupo de duplicados
+#   descriptores.csv             los 5 descriptores de cada imagen, A y B, con su grupo de duplicados
 
 import os
 
@@ -61,8 +58,7 @@ from sklearn.inspection import permutation_importance
 from sklearn.metrics import roc_auc_score, roc_curve
 
 from comun import armar_tabla, agregar_grupos, cargar_limpia
-from descriptores import (huella, mancha_del_clic, descriptores, textura_wavelet,
-                          energias_wavelet, iou_elipse)
+from descriptores import huella, mancha_del_clic, descriptores, iou_elipse
 
 CARPETA_SALIDA = "outputs/paso6_clasificador"
 CARPETA_SEGMENTACIONES = "outputs/paso5_segmentacion/segmentaciones"
@@ -73,8 +69,7 @@ df = df[df["clase"] != "normal"].reset_index(drop=True)   # imágenes con lesió
 df = df.rename(columns={"grupo": "grupo_paso1"})          # grupos de repetidas del paso 1
 df["maligna"] = (df["clase"] == "malignant").astype(int)
 
-DESCRIPTORES_BASE = ["circularidad", "alto/ancho", "ecogenicidad", "sombra", "homogeneidad"]
-DESCRIPTORES = DESCRIPTORES_BASE + ["textura wavelet"]
+DESCRIPTORES = ["circularidad", "alto/ancho", "ecogenicidad", "sombra", "homogeneidad"]
 TABLAS = ["A (manual)", "B (nuestra)"]
 SEMILLA = 13
 N_BOOTSTRAP = 2000
@@ -162,16 +157,9 @@ def sensibilidad_especificidad(y, probabilidad, umbral):
 # - Huella para los duplicados (bloque 1).
 # - Descriptores A (máscara manual) y B (segmentación del paso 5), en los dos
 #   casos con la mancha que contiene el clic (bloque 2).
-# - IoU de la máscara manual con su elipse equivalente (bloque 7).
+# - IoU de la máscara manual con su elipse equivalente (bloque 6).
 # ---------------------------------------------------------------------------
 titulo(f"Procesando las {len(df)} imágenes con lesión (tarda unos minutos)")
-
-
-def los_6_descriptores(img, mascara):
-    """Los 5 descriptores de descriptores() más la textura wavelet."""
-    valores = descriptores(img, mascara)
-    valores["textura wavelet"] = textura_wavelet(img, mascara)
-    return valores
 
 
 huellas = []
@@ -186,10 +174,10 @@ for numero_imagen, (_, fila) in enumerate(df.iterrows(), start=1):
     nuestra = np.array(Image.open(os.path.join(CARPETA_SEGMENTACIONES, fila["id"] + ".png"))) > 0
     nuestra = mancha_del_clic(nuestra, clic)
 
-    filas_A.append(los_6_descriptores(limpia, manual))
+    filas_A.append(descriptores(limpia, manual))
     ious.append(iou_elipse(manual))
     segmentacion_vacia.append(not nuestra.any())
-    filas_B.append(los_6_descriptores(limpia, nuestra) if nuestra.any() else {d: np.nan for d in DESCRIPTORES})
+    filas_B.append(descriptores(limpia, nuestra) if nuestra.any() else {d: np.nan for d in DESCRIPTORES})
 
     if numero_imagen % 100 == 0:
         print(f"  {numero_imagen} de {len(df)}", flush=True)
@@ -292,17 +280,12 @@ guardar_figura("01_duplicados.png")
 
 
 # ---------------------------------------------------------------------------
-# BLOQUE 2. Los 6 descriptores (explicados en descriptores.py).
-# Los 5 de siempre (circularidad, alto/ancho, ecogenicidad, sombra,
-# homogeneidad GLCM) más la textura wavelet: energía de detalle de los niveles
-# 2 y 3 de la transformada wavelet estacionaria, lesión ÷ anillo.
+# BLOQUE 2. Los 5 descriptores (explicados en descriptores.py): circularidad,
+# alto/ancho, ecogenicidad, sombra y homogeneidad GLCM.
 # Sobre la imagen limpia SIN filtrar, con A) la máscara manual y B) nuestra
 # segmentación del paso 5. Solo imágenes con segmentación no vacía (si nuestra
 # segmentación quedó vacía, B no tiene descriptores) y con todos los
 # descriptores calculables. Mostramos la mediana por clase.
-# Figura (02): para la benigna y la maligna más "típicas" (textura wavelet A
-# más cerca de la mediana de su clase), la imagen y la energía de detalle de
-# cada nivel, con el contorno de la lesión.
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 2. Descriptores (mediana por clase)")
 
@@ -330,48 +313,18 @@ for nombre, tabla in X_tablas.items():
     medianas = tabla.groupby(datos["clase"]).median().T
     print(medianas.to_string(formatters={c: (lambda v: numero(v, 3)) for c in medianas.columns}))
 
-# 02: ejemplo de la textura wavelet
-fig, ejes = plt.subplots(2, 4, figsize=(17, 8.5))
-for fila_eje, clase in zip(ejes, ["benign", "malignant"]):
-    de_la_clase = datos.index[datos["clase"] == clase]
-    valores = A.loc[de_la_clase, "textura wavelet"]
-    indice = (valores - valores.median()).abs().idxmin()
-    limpia, lesion = cargar_limpia(datos.loc[indice])
-    clic = np.unravel_index(np.argmax(ndimage.distance_transform_edt(lesion)), lesion.shape)
-    manual = mancha_del_clic(lesion, clic)
-    filas, columnas = np.where(ndimage.binary_dilation(manual, iterations=30))
-    recorte = (slice(filas.min(), filas.max() + 1), slice(columnas.min(), columnas.max() + 1))
-    energias = energias_wavelet(limpia[recorte])
-    contorno = manual[recorte]
-
-    fila_eje[0].imshow(limpia[recorte], cmap="gray", vmin=0, vmax=255)
-    fila_eje[0].set_title(f"{datos.loc[indice, 'id']}\ntextura wavelet = {numero(valores[indice], 2)}")
-    for nivel, eje in enumerate(fila_eje[1:], start=1):
-        eje.imshow(np.log10(energias[nivel - 1] + 1), cmap="magma")
-        eje.set_title(f"Energía de detalle, nivel {nivel} (~{2 ** nivel} px)"
-                      + ("\n(casi todo speckle)" if nivel == 1 else "\n(entra al descriptor)"))
-    for eje in fila_eje:
-        eje.contour(contorno, levels=[0.5], colors="cyan", linewidths=1)
-        eje.axis("off")
-plt.suptitle("Textura wavelet: energía de detalle por escala (log), lesión en celeste. "
-             "Descriptor = energía de niveles 2 y 3 en la lesión ÷ en el anillo")
-plt.tight_layout()
-guardar_figura("02_wavelet_ejemplo.png", dpi=100)
-
-
 # ---------------------------------------------------------------------------
 # BLOQUE 3. Mirar los descriptores (las imágenes usadas).
 # - AUC benigna/maligna de cada descriptor solo: la probabilidad de que una
 #   maligna al azar tenga un valor más alto que una benigna al azar.
 #   0,5 = no separa; cerca de 1 = más alto en malignas; cerca de 0 = más bajo
 #   en malignas (separa igual, hacia el otro lado).
-# - Correlación de Spearman entre los 6 (si dos están muy correlacionados,
-#   miden casi lo mismo). En particular: ¿la textura wavelet repite a la
-#   homogeneidad GLCM o agrega algo?
+# - Correlación de Spearman entre los 5 (si dos están muy correlacionados,
+#   miden casi lo mismo).
 # Figuras:
-#   03:  boxplots por clase, A y B.
-#   03b: la correlación de Spearman como mapa de colores, A y B.
-#   03c: cada descriptor con la máscara manual (A) contra con nuestra
+#   02:  boxplots por clase, A y B.
+#   02b: la correlación de Spearman como mapa de colores, A y B.
+#   02c: cada descriptor con la máscara manual (A) contra con nuestra
 #        segmentación (B), un punto por imagen. Si caen sobre la diagonal,
 #        nuestra segmentación da el mismo descriptor que la manual.
 # ---------------------------------------------------------------------------
@@ -387,8 +340,8 @@ for nombre, tabla in X_tablas.items():
     rho = tabla.corr(method="spearman")
     print(rho.to_string(formatters={c: (lambda v: numero(v, 2)) for c in rho.columns}))
 
-# 03: boxplots
-fig, ejes = plt.subplots(2, len(DESCRIPTORES), figsize=(21, 8))
+# 02: boxplots
+fig, ejes = plt.subplots(2, len(DESCRIPTORES), figsize=(18, 8))
 for i, (nombre, tabla) in enumerate(X_tablas.items()):
     for j, d in enumerate(DESCRIPTORES):
         valores = [tabla.loc[datos["clase"] == c, d] for c in ["benign", "malignant"]]
@@ -401,10 +354,10 @@ for i, (nombre, tabla) in enumerate(X_tablas.items()):
         ejes[i, j].spines[["top", "right"]].set_visible(False)
 plt.suptitle(f"Descriptores por clase (n = {len(y)}; sin valores extremos)")
 plt.tight_layout()
-guardar_figura("03_boxplots.png", dpi=110)
+guardar_figura("02_boxplots.png", dpi=110)
 
-# 03b: correlación entre descriptores
-fig, ejes = plt.subplots(1, 2, figsize=(15, 6.2))
+# 02b: correlación entre descriptores
+fig, ejes = plt.subplots(1, 2, figsize=(13, 5.5))
 for eje, (nombre, tabla) in zip(ejes, X_tablas.items()):
     rho = tabla[DESCRIPTORES].corr(method="spearman").to_numpy()
     imagen = eje.imshow(rho, cmap="RdBu_r", vmin=-1, vmax=1)
@@ -418,10 +371,10 @@ for eje, (nombre, tabla) in zip(ejes, X_tablas.items()):
 fig.subplots_adjust(left=0.12, right=0.86, bottom=0.22, wspace=0.05)
 plt.colorbar(imagen, ax=ejes, fraction=0.025, label="ρ de Spearman")
 plt.suptitle("Correlación entre descriptores (cerca de ±1 = miden casi lo mismo)")
-guardar_figura("03b_correlacion_descriptores.png")
+guardar_figura("02b_correlacion_descriptores.png")
 
-# 03c: A contra B, descriptor por descriptor
-fig, ejes = plt.subplots(1, len(DESCRIPTORES), figsize=(26, 4.6))
+# 02c: A contra B, descriptor por descriptor
+fig, ejes = plt.subplots(1, len(DESCRIPTORES), figsize=(22, 4.6))
 for eje, d in zip(ejes, DESCRIPTORES):
     for clase in ["benign", "malignant"]:
         cuales = (datos["clase"] == clase).to_numpy()
@@ -438,11 +391,11 @@ ejes[0].set_ylabel("B (nuestra segmentación)")
 ejes[0].legend(fontsize=8)
 plt.suptitle("Cuánto cambia cada descriptor al usar nuestra segmentación en vez de la manual (diagonal = igual)")
 plt.tight_layout()
-guardar_figura("03c_A_vs_B.png")
+guardar_figura("02c_A_vs_B.png")
 
 
 # ---------------------------------------------------------------------------
-# BLOQUE 4. Los dos clasificadores, con los 6 descriptores, para A y para B.
+# BLOQUE 4. Los dos clasificadores, con los 5 descriptores, para A y para B.
 # Validación cruzada: StratifiedGroupKFold de 5 pliegues (semilla 13), con
 # los grupos de duplicados (un grupo queda entero en un solo pliegue) y la
 # misma proporción de clases en cada pliegue. LOS MISMOS pliegues para los dos
@@ -467,13 +420,13 @@ guardar_figura("03c_A_vs_B.png")
 #   - importancia de cada descriptor (y los coeficientes de la logística:
 #     descriptor estandarizado, + = empuja hacia maligna, − = hacia benigna).
 # Figuras:
-#   04:  curvas ROC (predicciones de los 5 pliegues juntas), un panel por tabla.
-#   04b: importancia por permutación, los dos modelos, A y B.
-#   04c: coeficientes de la logística, A y B.
-#   04d: matrices de confusión con el umbral de sensibilidad >= 0,9.
-#   04e: probabilidad de maligna por clase (cuanto menos se superponen las
+#   03:  curvas ROC (predicciones de los 5 pliegues juntas), un panel por tabla.
+#   03b: importancia por permutación, los dos modelos, A y B.
+#   03c: coeficientes de la logística, A y B.
+#   03d: matrices de confusión con el umbral de sensibilidad >= 0,9.
+#   03e: probabilidad de maligna por clase (cuanto menos se superponen las
 #        dos clases, mejor separa el modelo).
-#   04f: probabilidad de la logística contra la del Random Forest, imagen por
+#   03f: probabilidad de la logística contra la del Random Forest, imagen por
 #        imagen (B). Si caen sobre la diagonal, los dos modelos opinan igual.
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 4. Los dos clasificadores (validación cruzada de 5 pliegues)")
@@ -557,7 +510,7 @@ for (nombre_modelo, nombre_tabla), r in resultados.items():
           f"{numero(np.mean(r['sens 0,5'])):>9s} {numero(np.mean(r['espec 0,5'])):>10s} "
           f"{numero(np.mean(r['sens 90'])):>8s} {numero(np.mean(r['espec 90'])):>9s}")
 
-# 04: curvas ROC
+# 03: curvas ROC
 fig, ejes = plt.subplots(1, 2, figsize=(13, 6))
 for eje, nombre_tabla in zip(ejes, TABLAS):
     for nombre_modelo in MODELOS:
@@ -573,9 +526,9 @@ for eje, nombre_tabla in zip(ejes, TABLAS):
     eje.spines[["top", "right"]].set_visible(False)
 plt.suptitle(f"Curvas ROC, validación cruzada (5 pliegues juntos, n = {len(y)})")
 plt.tight_layout()
-guardar_figura("04_roc.png")
+guardar_figura("03_roc.png")
 
-# 04b: importancia por permutación
+# 03b: importancia por permutación
 fig, ejes = plt.subplots(1, 2, figsize=(15, 5), sharey=True)
 posiciones = np.arange(len(DESCRIPTORES))
 for eje, nombre_tabla in zip(ejes, TABLAS):
@@ -591,9 +544,9 @@ ejes[0].set_ylabel("Caída del AUC al mezclar el descriptor")
 ejes[0].legend()
 plt.suptitle("Importancia por permutación: de qué descriptores depende cada modelo (media ± desvío de 5 pliegues)")
 plt.tight_layout()
-guardar_figura("04b_importancia.png")
+guardar_figura("03b_importancia.png")
 
-# 04c: coeficientes de la logística
+# 03c: coeficientes de la logística
 fig, eje = plt.subplots(figsize=(10, 4.5))
 for desplazamiento, nombre_tabla in zip([-0.2, 0.2], TABLAS):
     c = resultados[("Regresión logística", nombre_tabla)]["coeficientes"]
@@ -606,9 +559,9 @@ eje.set_title("Regresión logística: + empuja hacia maligna, − hacia benigna 
 eje.legend()
 eje.spines[["top", "right"]].set_visible(False)
 plt.tight_layout()
-guardar_figura("04c_coeficientes_logistica.png")
+guardar_figura("03c_coeficientes_logistica.png")
 
-# 04d: matrices de confusión con el umbral de sensibilidad >= 0,9
+# 03d: matrices de confusión con el umbral de sensibilidad >= 0,9
 fig, ejes = plt.subplots(2, 2, figsize=(11, 9.5))
 for fila_eje, nombre_modelo in zip(ejes, MODELOS):
     for eje, nombre_tabla in zip(fila_eje, TABLAS):
@@ -626,9 +579,9 @@ for fila_eje, nombre_modelo in zip(ejes, MODELOS):
         eje.set_title(f"{nombre_modelo}, {nombre_tabla}")
 plt.suptitle("Con el umbral de sensibilidad >= 0,9 (5 pliegues juntos; % sobre cada fila)")
 plt.tight_layout()
-guardar_figura("04d_matrices_confusion.png")
+guardar_figura("03d_matrices_confusion.png")
 
-# 04e: probabilidad de maligna por clase
+# 03e: probabilidad de maligna por clase
 fig, ejes = plt.subplots(2, 2, figsize=(13, 8), sharex=True)
 bins = np.linspace(0, 1, 26)
 for fila_eje, nombre_modelo in zip(ejes, MODELOS):
@@ -647,9 +600,9 @@ for eje in ejes[1]:
     eje.set_xlabel("Probabilidad de maligna (de un modelo que no vio la imagen)")
 plt.suptitle("Cuánto se separan las dos clases según cada modelo (cuanto menos se superponen, mejor)")
 plt.tight_layout()
-guardar_figura("04e_probabilidades.png")
+guardar_figura("03e_probabilidades.png")
 
-# 04f: logística contra Random Forest, imagen por imagen
+# 03f: logística contra Random Forest, imagen por imagen
 fig, ejes = plt.subplots(1, 2, figsize=(12, 5.8))
 for eje, nombre_tabla in zip(ejes, TABLAS):
     p_log = resultados[("Regresión logística", nombre_tabla)]["probabilidad"]
@@ -666,7 +619,7 @@ for eje, nombre_tabla in zip(ejes, TABLAS):
     eje.spines[["top", "right"]].set_visible(False)
 plt.suptitle("¿Los dos modelos opinan lo mismo de cada imagen? (diagonal = igual)")
 plt.tight_layout()
-guardar_figura("04f_logistica_vs_forest.png")
+guardar_figura("03f_logistica_vs_forest.png")
 
 
 # ---------------------------------------------------------------------------
@@ -681,7 +634,7 @@ guardar_figura("04f_logistica_vs_forest.png")
 # El intervalo del 95 % (percentiles 2,5 y 97,5) dice cuánto puede variar el
 # AUC por azar. Si el intervalo de la diferencia incluye el 0, no podemos
 # decir que un modelo sea mejor que el otro.
-# Figura (05): distribución de la diferencia de AUC (Random Forest − logística), A y B.
+# Figura (04): distribución de la diferencia de AUC (Random Forest − logística), A y B.
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 5. Comparación de los dos modelos (bootstrap por grupos)")
 
@@ -718,7 +671,7 @@ for nombre_tabla in TABLAS:
           f"IC 95 % {intervalo(diferencia)}   "
           f"(Random Forest mejor en el {numero(100 * (diferencia > 0).mean(), 1)} % de los sorteos)")
 
-# 05: diferencia de AUC entre modelos
+# 04: diferencia de AUC entre modelos
 fig, ejes = plt.subplots(1, 2, figsize=(13, 4.5), sharey=True)
 for eje, nombre_tabla in zip(ejes, TABLAS):
     diferencia = diferencias_modelos[nombre_tabla]
@@ -733,62 +686,19 @@ for eje, nombre_tabla in zip(ejes, TABLAS):
 ejes[0].set_ylabel(f"Sorteos (de {N_BOOTSTRAP})")
 plt.suptitle("Si el intervalo (rojo) incluye el 0, ningún modelo es claramente mejor")
 plt.tight_layout()
-guardar_figura("05_bootstrap_modelos.png")
+guardar_figura("04_bootstrap_modelos.png")
 
 
 # ---------------------------------------------------------------------------
-# BLOQUE 6. ¿Qué aporta la textura wavelet?
-# Se repite la validación cruzada (mismos pliegues) con los 5 descriptores de
-# antes, sin la textura wavelet, y se compara el AUC con el de los 6.
-#   - pliegue por pliegue (pareado: mismas imágenes de prueba);
-#   - y con el mismo bootstrap del bloque 5 para la diferencia de AUC.
-# Figura (06): AUC de cada pliegue con 5 y con 6 descriptores, unidos por una
-# línea (si casi todas suben, la wavelet ayuda), para cada modelo y tabla.
-# ---------------------------------------------------------------------------
-titulo("BLOQUE 6. Qué aporta la textura wavelet (AUC con 6 descriptores − con 5)")
-
-sin_wavelet = {}
-for nombre_modelo, crear_modelo in MODELOS.items():
-    for nombre_tabla, tabla in X_tablas.items():
-        r5 = validar(crear_modelo, tabla[DESCRIPTORES_BASE].to_numpy(), con_umbral=False, con_importancia=False)
-        sin_wavelet[(nombre_modelo, nombre_tabla)] = r5
-        r6 = resultados[(nombre_modelo, nombre_tabla)]
-        diferencia = auc_bootstrap(r6["probabilidad"]) - auc_bootstrap(r5["probabilidad"])
-        suben = sum(a6 > a5 for a6, a5 in zip(r6["auc"], r5["auc"]))
-        print(f"  {nombre_modelo:22s} {nombre_tabla:12s} AUC con 5 = {numero(np.mean(r5['auc']), 3)}   "
-              f"con 6 = {numero(np.mean(r6['auc']), 3)}   sube en {suben} de 5 pliegues   "
-              f"diferencia IC 95 % {intervalo(diferencia)}")
-
-# 06: AUC con y sin la wavelet, pliegue por pliegue
-fig, ejes = plt.subplots(1, 4, figsize=(18, 4.8), sharey=True)
-for eje, (nombre_modelo, nombre_tabla) in zip(ejes, resultados):
-    auc5 = sin_wavelet[(nombre_modelo, nombre_tabla)]["auc"]
-    auc6 = resultados[(nombre_modelo, nombre_tabla)]["auc"]
-    for a5, a6 in zip(auc5, auc6):
-        eje.plot([0, 1], [a5, a6], "-o", color="tab:green" if a6 > a5 else "tab:red", alpha=0.7)
-    eje.plot([0, 1], [np.mean(auc5), np.mean(auc6)], "-s", color="black", linewidth=2.5, markersize=8,
-             label="media")
-    eje.set_xticks([0, 1], ["5 descriptores", "+ textura wavelet"])
-    eje.set_xlim(-0.3, 1.3)
-    eje.set_title(f"{nombre_modelo}\n{nombre_tabla}", fontsize=10)
-    eje.spines[["top", "right"]].set_visible(False)
-ejes[0].set_ylabel("AUC del pliegue")
-ejes[0].legend()
-plt.suptitle("AUC de cada pliegue sin y con la textura wavelet (verde = sube, rojo = baja)")
-plt.tight_layout()
-guardar_figura("06_aporte_wavelet.png")
-
-
-# ---------------------------------------------------------------------------
-# BLOQUE 7. Sesgo de las máscaras manuales.
+# BLOQUE 6. Sesgo de las máscaras manuales.
 # Si quien dibujó las máscaras trazó las benignas como óvalos lisos y las
 # malignas con más detalle, la circularidad de A estaría midiendo en parte el
 # dibujo y no la lesión. Lo medimos con el IoU de cada máscara manual (la
 # mancha del clic) con su elipse equivalente: cerca de 1 = casi una elipse.
 # Comparamos benignas y malignas con Mann-Whitney (todas las imágenes con lesión).
-# Figura (07): IoU con la elipse por clase.
+# Figura (05): IoU con la elipse por clase.
 # ---------------------------------------------------------------------------
-titulo("BLOQUE 7. Sesgo de las máscaras: IoU con la elipse equivalente")
+titulo("BLOQUE 6. Sesgo de las máscaras: IoU con la elipse equivalente")
 
 benignas = df.loc[df["clase"] == "benign", "iou elipse"]
 malignas = df.loc[df["clase"] == "malignant", "iou elipse"]
@@ -810,4 +720,4 @@ eje.set_ylabel("IoU de la máscara manual con su elipse")
 eje.set_title(f"¿Las máscaras benignas son más 'ovaladas'? ({formato_p(p)})")
 eje.spines[["top", "right"]].set_visible(False)
 plt.tight_layout()
-guardar_figura("07_iou_elipse.png")
+guardar_figura("05_iou_elipse.png")
