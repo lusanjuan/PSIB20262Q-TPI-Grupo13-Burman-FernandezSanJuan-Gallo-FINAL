@@ -1,2 +1,3 @@
-metodo,ventana,parametro
-Region growing,200,25.0
+metodo,ventana,parametro,final
+Region growing,200,25.0,Unión
+Random Walker,400,32000.0,Unión

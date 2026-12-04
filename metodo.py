@@ -3,12 +3,14 @@
 # Usa exactamente las mismas funciones que los pasos 2 a 6:
 #   paso 2: detectar_marcas y rellenar (marcas.py)
 #   pasos 3 y 4: filtro de Lee con la varianza del ruido del paso 3 (filtros.py)
-#   paso 5: region growing desde el clic (segmentacion.py), con los parámetros elegidos
+#   paso 5: unión de region growing y Random Walker desde el clic (segmentacion.py),
+#           con los parámetros elegidos
 #   paso 6: los 5 descriptores (descriptores.py) y la regresión logística
 # El clasificador se entrena con los descriptores que guardó el paso 6
 # (columnas "B": calculados con nuestra segmentación, como en un uso real).
 
 import os
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -21,7 +23,7 @@ from sklearn.metrics import roc_auc_score
 
 from marcas import detectar_marcas, rellenar
 from filtros import filtro_lee, ruido_para_lee, peso_lee
-from segmentacion import segmentar, ventana_alrededor
+from segmentacion import segmentar, segmentar_union, ventana_alrededor
 from descriptores import descriptores, mancha_del_clic
 
 # Método y parámetros de la segmentación: los que eligió el paso 5 (los lee de
@@ -31,10 +33,16 @@ RUTA_PARAMETROS = "outputs/paso5_segmentacion/parametros_elegidos.csv"
 if not os.path.exists(RUTA_PARAMETROS):
     raise FileNotFoundError(f"No existe {RUTA_PARAMETROS}. En tu compu: corré el paso 5. En la versión "
                             "publicada: subí ese archivo a GitHub con git add -f.")
-_parametros = pd.read_csv(RUTA_PARAMETROS).iloc[0]
-METODO = str(_parametros["metodo"])
-LADO = int(_parametros["ventana"])
-TOLERANCIA = float(_parametros["parametro"])   # tolerancia del region growing (columna "parametro")
+_parametros = pd.read_csv(RUTA_PARAMETROS).set_index("metodo")
+# Método final: "Unión" (region growing ∪ Random Walker) o uno solo de los dos.
+METODO = str(_parametros["final"].iloc[0]) if "final" in _parametros.columns else str(_parametros.index[0])
+# Region growing: su ventana y su tolerancia son las que se pueden cambiar en la interfaz
+LADO = int(_parametros.loc["Region growing", "ventana"])
+TOLERANCIA = float(_parametros.loc["Region growing", "parametro"])
+# Random Walker: fijo, con los parámetros del paso 5
+if "Random Walker" in _parametros.index:
+    LADO_RW = int(_parametros.loc["Random Walker", "ventana"])
+    BETA = float(_parametros.loc["Random Walker", "parametro"])
 
 # Umbral de la interfaz: probabilidad >= 0,5 -> maligna. Como la regresión
 # logística se entrena con class_weight="balanced" (benignas y malignas pesan lo
@@ -135,11 +143,17 @@ def analizar(img, semilla, lado, entrenado, tolerancia=None):
     var_ruido = ruido_para_lee(limpia, marcas)
     con_lee = filtro_lee(limpia, var_ruido)
 
-    # Paso 5: segmentación dentro de la ventana centrada en el clic
+    # Paso 5: segmentación desde el clic. La ventana que se devuelve es la de
+    # region growing (la que se puede cambiar en la interfaz).
     ventana = ventana_alrededor(img.shape, semilla, lado)
-    clic_ventana = (semilla[0] - ventana[0].start, semilla[1] - ventana[1].start)
-    completa = np.zeros(img.shape, dtype=bool)
-    completa[ventana] = segmentar(METODO, con_lee[ventana], clic_ventana, tolerancia)
+    if METODO == "Unión":
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")     # aviso de rango de Random Walker con beta alto
+            completa, _, _ = segmentar_union(con_lee, semilla, lado, tolerancia, LADO_RW, BETA)
+    else:
+        clic_ventana = (semilla[0] - ventana[0].start, semilla[1] - ventana[1].start)
+        completa = np.zeros(img.shape, dtype=bool)
+        completa[ventana] = segmentar(METODO, con_lee[ventana], clic_ventana, tolerancia)
     mascara = mancha_del_clic(completa, semilla)
 
     resultado = {

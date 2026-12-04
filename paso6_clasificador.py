@@ -39,6 +39,10 @@
 #   descriptores.csv             los 5 descriptores de cada imagen, A y B, con su grupo de duplicados
 
 import os
+import warnings
+# Aviso interno de scikit-learn (Random Forest en paralelo dentro de la
+# importancia por permutación): no afecta los resultados, solo llena la terminal.
+warnings.filterwarnings("ignore", message=".*sklearn.utils.parallel.delayed.*")
 
 import numpy as np
 import pandas as pd

@@ -250,7 +250,7 @@ with st.sidebar:
         st.session_state["semilla"] = (nombre, tuple(int(v) for v in metodo.semilla_desde_mascara(mascara_manual)))
 
     lado = st.select_slider(
-        "Tamaño de la ventana (px)", options=[150, 200, 250, 300, 400, 500], value=LADO_ENTRENAMIENTO,
+        "Ventana del crecimiento de regiones (px)", options=[150, 200, 250, 300, 400, 500], value=LADO_ENTRENAMIENTO,
         help="La segmentación crece solo dentro de un cuadrado de este lado centrado en el clic. Si la lesión es "
              "más grande, queda cortada en línea recta: agrandá la ventana. Con ventanas grandes puede derramarse "
              f"al tejido de alrededor. El modelo se entrenó con {LADO_ENTRENAMIENTO} px.")
@@ -415,9 +415,11 @@ with tab_como:
    por *inpainting* biharmónico.
 2. **Filtro de Lee** (pasos 3 y 4): suaviza el speckle donde la imagen varía como el ruido y conserva los bordes.
    La varianza del ruido se midió en el paso 3 en parches de tejido homogéneo.
-3. **Segmentación** (paso 5): crecimiento de regiones desde el clic sobre la imagen con Lee, tolerancia
-   {TOLERANCIA_ENTRENAMIENTO} niveles de gris, dentro de una ventana de {metodo.LADO} px alrededor del clic, y refinamiento
-   morfológico. En BUSI da Dice de alrededor de 0,65 en promedio.
+3. **Segmentación** (paso 5): unión de dos métodos desde el clic, sobre la imagen con Lee: crecimiento de regiones
+   (tolerancia {TOLERANCIA_ENTRENAMIENTO} niveles de gris, ventana de {metodo.LADO} px) y Random Walker (ventana de
+   {getattr(metodo, "LADO_RW", "-")} px). Random Walker sigue mejor el borde pero a veces se queda corto; el crecimiento
+   de regiones casi nunca falla. La unión se queda con lo más lejos que llegó cada uno. En BUSI da Dice de
+   alrededor de 0,70 en promedio.
 4. **Descriptores y clasificación** (paso 6): 5 descriptores y una regresión logística entrenada con las lesiones de
    BUSI segmentadas de la misma forma. Con validación cruzada agrupada: AUC {m['auc']:.2f}, sensibilidad
    {m['sensibilidad']:.2f}, especificidad {m['especificidad']:.2f}.

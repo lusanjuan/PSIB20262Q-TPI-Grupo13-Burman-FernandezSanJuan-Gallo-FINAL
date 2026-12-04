@@ -1,7 +1,7 @@
 # paso5_segmentacion.py
 # Segmentar la lesión a partir de un clic, con 2 métodos (region growing y
-# Random Walker), y compararlos. Los dos trabajan sobre la imagen filtrada con
-# Lee (paso 4, factor 1: la varianza del ruido del paso 3).
+# Random Walker) y con su unión, y compararlos. Los dos trabajan sobre la
+# imagen filtrada con Lee (paso 4, factor 1: la varianza del ruido del paso 3).
 # Se usan las imágenes con lesión (benignas y malignas) válidas del paso 1,
 # limpias de marcas (las guardó el paso 2).
 # Se corre desde la carpeta del proyecto:  python3 paso5_segmentacion.py
@@ -17,16 +17,19 @@
 #   01_clic_y_ventana.png        clic simulado, lesión de referencia y ventanas, en un ejemplo
 #   02_ajuste_parametros.png     Dice medio en ajuste según ventana y parámetro (tolerancia o beta)
 #   03_violines_dice.png         Dice de cada método en evaluación
-#   03b_metodos_ejemplo.png      los 2 métodos sobre una misma imagen
+#   02b_union.png                por qué funciona la unión: Dice de un método contra el otro y 3 ejemplos
+#   03b_metodos_ejemplo.png      los 2 métodos y la unión sobre una misma imagen
 #   04a_dice_por_clase.png       Dice de cada método en benignas y malignas
 #   04b_dice_vs_tamanio.png      Dice de cada método según el tamaño de la lesión
 #   05_mejores_y_peores.png      las 3 mejores y las 3 peores del método ganador
 # Tablas:
 #   dice_todos.csv               Dice de cada imagen, método, ventana y parámetro
+#   dice_union.csv               Dice de la unión y de cada método (con sus parámetros elegidos), por imagen
 #   tabla_evaluacion.csv         resumen por método en evaluación
-#   parametros_elegidos.csv      el mejor método y sus parámetros (los usa la interfaz)
+#   parametros_elegidos.csv      los parámetros de cada método y cuál es el final (los usa la interfaz)
 
 import os
+import shutil
 import warnings
 
 import numpy as np
@@ -40,7 +43,7 @@ from scipy.stats import wilcoxon, mannwhitneyu
 
 from comun import armar_tabla, agregar_grupos, cargar_limpia, separar_ajuste_evaluacion
 from filtros import filtro_lee, ruido_para_lee
-from segmentacion import segmentar, ventana_alrededor, METODOS, NOMBRE_PARAMETRO
+from segmentacion import segmentar, segmentar_union, ventana_alrededor, METODOS, NOMBRE_PARAMETRO
 
 CARPETA_SALIDA = "outputs/paso5_segmentacion"
 CARPETA_SEGMENTACIONES = os.path.join(CARPETA_SALIDA, "segmentaciones")
@@ -413,14 +416,133 @@ guardar_figura("02_ajuste_parametros.png")
 
 
 # ---------------------------------------------------------------------------
+# BLOQUE 2b. Unión de los dos métodos.
+# En el ajuste se ve que cada método falla de forma distinta, y que los dos
+# tienden a quedarse CORTOS (casi nunca a derramarse):
+#   - Random Walker sigue mejor el borde, pero cuando falla se queda en una
+#     región chica alrededor del clic;
+#   - region growing casi nunca fracasa, pero se frena antes del borde.
+# Por eso probamos la unión (lesión = lo que marque cualquiera de los dos,
+# segmentar_union en segmentacion.py): se queda con lo más lejos que llegó
+# cada uno. No tiene parámetros propios: cada método usa los elegidos arriba
+# (con el ajuste), así que la unión queda definida sin mirar la evaluación.
+# Se calcula en todas las imágenes con lesión (las máscaras se guardan en
+# segmentaciones_union/ para el bloque 5) y se guarda el Dice de la unión y
+# de cada método. Tarda (Random Walker con ventana grande): se guarda en
+# dice_union.csv y se reusa si los parámetros no cambiaron.
+# Figura (02b), con las imágenes de AJUSTE:
+#   - Dice de Random Walker contra Dice de region growing, coloreado por el
+#     Dice de la unión: los fracasos de Random Walker (abajo) quedan
+#     rescatados por region growing;
+#   - 3 ejemplos con los 3 contornos: uno donde Random Walker falla y region
+#     growing lo rescata, uno donde Random Walker mejora el borde de region
+#     growing, y la limitación: la peor unión (cuando fallan los dos, la unión
+#     no puede arreglarlo).
+# ---------------------------------------------------------------------------
+titulo("BLOQUE 2b. Unión de region growing y Random Walker")
+
+RUTA_UNION = os.path.join(CARPETA_SALIDA, "dice_union.csv")
+CARPETA_UNION = os.path.join(CARPETA_SALIDA, "segmentaciones_union")
+os.makedirs(CARPETA_UNION, exist_ok=True)
+e_rg, e_rw = elegidos.loc["Region growing"], elegidos.loc["Random Walker"]
+PARAMETROS_UNION = {"lado_rg": int(e_rg["ventana"]), "tolerancia": float(e_rg["parametro"]),
+                    "lado_rw": int(e_rw["ventana"]), "beta": float(e_rw["parametro"])}
+print("Parámetros (elegidos con ajuste): region growing ventana {lado_rg} px, tolerancia {tolerancia:g}; "
+      "Random Walker ventana {lado_rw} px, beta {beta:g}".format(**PARAMETROS_UNION))
+
+union = None
+if os.path.exists(RUTA_UNION) and not RECALCULAR:
+    guardada = pd.read_csv(RUTA_UNION)
+    mismos = all(np.isclose(guardada[k].iloc[0], v) for k, v in PARAMETROS_UNION.items() if k in guardada)
+    if set(guardada["id"]) == set(df["id"]) and mismos and set(PARAMETROS_UNION) <= set(guardada.columns):
+        union = guardada
+        print(f"Unión leída de {RUTA_UNION} (no se recalcula)")
+if union is None:
+    print(f"Calculando la unión en las {N} imágenes (tarda: Random Walker con ventana de "
+          f"{PARAMETROS_UNION['lado_rw']} px)...")
+    filas = []
+    for numero_imagen, (_, fila) in enumerate(df.iterrows(), start=1):
+        limpia, con_lee, lesion = preparar(fila)
+        clic, referencia = clic_y_referencia(lesion)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")    # el aviso de rango de Random Walker con beta alto
+            mascara_union, rg, rw = segmentar_union(con_lee, clic, **PARAMETROS_UNION)
+        Image.fromarray((mascara_union * 255).astype(np.uint8)).save(
+            os.path.join(CARPETA_UNION, fila["id"] + ".png"))
+        filas.append({"id": fila["id"], "clase": fila["clase"],
+                      "dice union": dice(mascara_union, referencia),
+                      "dice rg": dice(rg, referencia), "dice rw": dice(rw, referencia),
+                      "area union": int(mascara_union.sum()), "area rg": int(rg.sum()),
+                      "area rw": int(rw.sum()), **PARAMETROS_UNION})
+        if numero_imagen % 50 == 0:
+            print(f"  {numero_imagen} de {N}", flush=True)
+    union = pd.DataFrame(filas)
+    union.to_csv(RUTA_UNION, index=False)
+    print(f"Unión guardada en {RUTA_UNION}")
+union = union.drop(columns="subconjunto", errors="ignore").merge(df[["id", "subconjunto"]], on="id")
+
+union_ajuste = union[union["subconjunto"] == "ajuste"]
+falla_rw = union_ajuste["dice rw"] < UMBRAL_FRACASO
+print(f"\nEn ajuste ({len(union_ajuste)} imágenes):")
+print(f"  Dice medio: region growing {numero(union_ajuste['dice rg'].mean(), 3)}, Random Walker "
+      f"{numero(union_ajuste['dice rw'].mean(), 3)}, unión {numero(union_ajuste['dice union'].mean(), 3)}")
+print(f"  Random Walker fracasa (Dice < {numero(UMBRAL_FRACASO, 1)}) en {falla_rw.sum()} imágenes; en esas, su área "
+      f"es en mediana el {numero(100 * (union_ajuste.loc[falla_rw, 'area rw'] / union_ajuste.loc[falla_rw, 'area rg']).median(), 0)} % "
+      f"de la de region growing (se queda corto), y la unión tiene Dice medio "
+      f"{numero(union_ajuste.loc[falla_rw, 'dice union'].mean(), 3)}")
+print(f"  Fracasos: region growing {numero(100 * (union_ajuste['dice rg'] < UMBRAL_FRACASO).mean(), 1)} %, "
+      f"Random Walker {numero(100 * falla_rw.mean(), 1)} %, "
+      f"unión {numero(100 * (union_ajuste['dice union'] < UMBRAL_FRACASO).mean(), 1)} %")
+
+# 02b: por qué funciona la unión (ajuste)
+los_dos_andan = (union_ajuste["dice rg"] >= 0.5) & (union_ajuste["dice rw"] >= 0.5)
+ejemplos = {
+    "Random Walker falla, RG lo rescata": union_ajuste.loc[falla_rw].sort_values("dice union", ascending=False)["id"].iloc[0],
+    "Random Walker mejora el borde": union_ajuste.loc[los_dos_andan].assign(
+        g=union_ajuste["dice union"] - union_ajuste["dice rg"]).sort_values("g", ascending=False)["id"].iloc[0],
+}
+ejemplos["Limitación: los dos fallan"] = union_ajuste.sort_values("dice union")["id"].iloc[0]
+fig = plt.figure(figsize=(6 * (1 + len(ejemplos)), 5.5))
+eje = fig.add_subplot(1, 1 + len(ejemplos), 1)
+puntos = eje.scatter(union_ajuste["dice rg"], union_ajuste["dice rw"], c=union_ajuste["dice union"],
+                     cmap="viridis", vmin=0, vmax=1, s=14)
+eje.plot([0, 1], [0, 1], "k--", linewidth=1)
+eje.set_xlabel("Dice region growing")
+eje.set_ylabel("Dice Random Walker")
+eje.set_title("Cada punto = una imagen de ajuste\n(color = Dice de la unión)")
+plt.colorbar(puntos, ax=eje, fraction=0.046)
+for k, (nombre, id_ejemplo) in enumerate(ejemplos.items(), start=2):
+    limpia, con_lee, lesion = preparar(df[df["id"] == id_ejemplo].iloc[0])
+    clic, referencia = clic_y_referencia(lesion)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mascara_union, rg, rw = segmentar_union(con_lee, clic, **PARAMETROS_UNION)
+    zona = ventana_alrededor(con_lee.shape, clic, int(1.2 * max(1, np.sqrt((referencia | mascara_union).sum())) * 2))
+    eje = fig.add_subplot(1, 1 + len(ejemplos), k)
+    eje.imshow(con_lee[zona], cmap="gray", vmin=0, vmax=255)
+    for mascara, color, grosor in [(mascara_union, "yellow", 3), (referencia, "lime", 1.5),
+                                   (rg, "red", 1.2), (rw, "deepskyblue", 1.2)]:
+        if mascara[zona].any():
+            eje.contour(mascara[zona], levels=[0.5], colors=color, linewidths=grosor)
+    fila_u = union_ajuste.set_index("id").loc[id_ejemplo]
+    eje.set_title(f"{nombre}: {id_ejemplo}\nDice RG {numero(fila_u['dice rg'], 2)}, RW {numero(fila_u['dice rw'], 2)}, "
+                  f"unión {numero(fila_u['dice union'], 2)}", fontsize=10)
+    eje.axis("off")
+plt.suptitle("Unión (amarillo grueso): verde = manual, rojo = region growing, celeste = Random Walker")
+plt.tight_layout()
+guardar_figura("02b_union.png", dpi=100)
+
+
+
+# ---------------------------------------------------------------------------
 # BLOQUE 3. Evaluación (SOLO con el subconjunto de evaluación).
 # Dice = 2·|A∩B| / (|A| + |B|), con A = segmentación y B = lesión de
 # referencia. 1 = coinciden exacto; 0 = no se tocan.
 # Tabla con Dice medio y mediano, % de imágenes con Dice >= 0,8 (buena
 # segmentación) y % con Dice < 0,2 (fracaso), ordenada de mayor a menor.
-# Después, region growing contra Random Walker con Wilcoxon pareado (las
-# mismas imágenes con los dos métodos).
-# Figura extra (03b): los dos métodos sobre una misma imagen de evaluación, la
+# Incluye la unión (bloque 2b). Después, el mejor método contra cada uno de
+# los otros con Wilcoxon pareado (las mismas imágenes con los dos métodos).
+# Figura extra (03b): los métodos y la unión sobre una misma imagen de evaluación, la
 # de Dice mediano del mejor método (un caso típico, ni el mejor ni el peor).
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 3. Evaluación (subconjunto de evaluación)")
@@ -432,15 +554,17 @@ for metodo in METODOS:
     partes.append(evaluacion[(evaluacion["metodo"] == metodo) & (evaluacion["ventana"] == e["ventana"])
                              & (evaluacion["parametro"] == e["parametro"])])
 dice_eval = pd.concat(partes).pivot(index="id", columns="metodo", values="dice")
+dice_eval["Unión"] = union.set_index("id").loc[dice_eval.index, "dice union"]
+METODOS_EVAL = METODOS + ["Unión"]
 info_eval = evaluacion.drop_duplicates("id").set_index("id").loc[dice_eval.index]
 clase_eval = info_eval["clase"]
 
 tabla = pd.DataFrame({
-    "método": METODOS,
-    "Dice medio": [dice_eval[m].mean() for m in METODOS],
-    "Dice mediano": [dice_eval[m].median() for m in METODOS],
-    "% Dice >= 0,8": [100 * (dice_eval[m] >= 0.8).mean() for m in METODOS],
-    "% Dice < 0,2": [100 * (dice_eval[m] < 0.2).mean() for m in METODOS],
+    "método": METODOS_EVAL,
+    "Dice medio": [dice_eval[m].mean() for m in METODOS_EVAL],
+    "Dice mediano": [dice_eval[m].median() for m in METODOS_EVAL],
+    "% Dice >= 0,8": [100 * (dice_eval[m] >= 0.8).mean() for m in METODOS_EVAL],
+    "% Dice < 0,2": [100 * (dice_eval[m] < 0.2).mean() for m in METODOS_EVAL],
 }).sort_values("Dice medio", ascending=False).reset_index(drop=True)
 tabla.to_csv(os.path.join(CARPETA_SALIDA, "tabla_evaluacion.csv"), index=False)
 
@@ -476,10 +600,17 @@ limpia, con_lee, lesion = preparar(df[df["id"] == id_tipica].iloc[0])
 clic, referencia = clic_y_referencia(lesion)
 lado_mayor = int(max(elegidos["ventana"]))
 ventana_fig = ventana_alrededor(con_lee.shape, clic, lado_mayor)
-fig, ejes = plt.subplots(1, len(METODOS), figsize=(5.5 * len(METODOS), 5.5), squeeze=False)
-for eje, metodo in zip(ejes[0], METODOS):
-    e = elegidos.loc[metodo]
-    completa, _ = segmentar_completa(metodo, con_lee, clic, int(e["ventana"]), e["parametro"])
+fig, ejes = plt.subplots(1, len(METODOS_EVAL), figsize=(5.5 * len(METODOS_EVAL), 5.5), squeeze=False)
+for eje, metodo in zip(ejes[0], METODOS_EVAL):
+    if metodo == "Unión":
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            completa, _, _ = segmentar_union(con_lee, clic, **PARAMETROS_UNION)
+    else:
+        e = elegidos.loc[metodo]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            completa, _ = segmentar_completa(metodo, con_lee, clic, int(e["ventana"]), e["parametro"])
     eje.imshow(con_lee[ventana_fig], cmap="gray", vmin=0, vmax=255)
     eje.contour(referencia[ventana_fig], levels=[0.5], colors="lime", linewidths=1.5)
     if completa[ventana_fig].any():
@@ -492,7 +623,7 @@ guardar_figura("03b_metodos_ejemplo.png", dpi=100)
 
 
 # ---------------------------------------------------------------------------
-# BLOQUE 4. Benignas vs. malignas, para los dos métodos.
+# BLOQUE 4. Benignas vs. malignas, para cada método y la unión.
 # ¿Cada método segmenta igual de bien las dos clases? Mann-Whitney.
 # Figuras:
 #   04a: Dice de cada método en benignas y malignas.
@@ -546,29 +677,43 @@ guardar_figura("04b_dice_vs_tamanio.png")
 
 # ---------------------------------------------------------------------------
 # BLOQUE 5. Mejores y peores segmentaciones, y guardado para el paso 6.
-# Segmentamos todas las imágenes con lesión con el mejor método y sus
-# parámetros, y guardamos cada máscara como PNG (blanco = lesión) en
-# outputs/paso5_segmentacion/segmentaciones/.
+# Guardamos la segmentación del mejor método de cada imagen con lesión como
+# PNG (blanco = lesión) en outputs/paso5_segmentacion/segmentaciones/ (la usa
+# el paso 6). Si el mejor es la unión, se copian las del bloque 2b (ya
+# calculadas); si no, se segmenta con el método y sus parámetros.
+# parametros_elegidos.csv guarda los parámetros de los dos métodos y cuál es
+# el final (columna "final"), para que la interfaz segmente igual.
 # Figura: las 3 mejores y las 3 peores del subconjunto de evaluación, con el
 # contorno manual (verde) y el propio (rojo), mostrando la ventana del método.
 # ---------------------------------------------------------------------------
 titulo(f"BLOQUE 5. Segmentaciones del mejor método ({mejor})")
 
-lado = int(elegidos.loc[mejor, "ventana"])
-parametro = elegidos.loc[mejor, "parametro"]
 ruta_parametros = os.path.join(CARPETA_SALIDA, "parametros_elegidos.csv")
-pd.DataFrame([{"metodo": mejor, "ventana": lado, "parametro": parametro}]).to_csv(ruta_parametros, index=False)
-print(f"Método y parámetros guardados en {ruta_parametros} (los usa la interfaz)")
+(elegidos.reset_index()[["metodo", "ventana", "parametro"]].assign(final=mejor)
+ .to_csv(ruta_parametros, index=False))
+print(f"Parámetros de los dos métodos y método final ({mejor}) guardados en {ruta_parametros} (los usa la interfaz)")
 para_figura = {}
 ids_figura = list(ordenadas.index[-3:][::-1]) + list(ordenadas.index[:3])
+lado_figura = max(PARAMETROS_UNION["lado_rg"], PARAMETROS_UNION["lado_rw"]) if mejor == "Unión" \
+    else int(elegidos.loc[mejor, "ventana"])
 
 for _, fila in df.iterrows():
-    limpia, con_lee, lesion = preparar(fila)
-    clic, referencia = clic_y_referencia(lesion)
-    completa, ventana = segmentar_completa(mejor, con_lee, clic, lado, parametro)
-    Image.fromarray((completa * 255).astype(np.uint8)).save(
-        os.path.join(CARPETA_SEGMENTACIONES, fila["id"] + ".png"))
+    if mejor == "Unión":
+        shutil.copy(os.path.join(CARPETA_UNION, fila["id"] + ".png"),
+                    os.path.join(CARPETA_SEGMENTACIONES, fila["id"] + ".png"))
+        if fila["id"] not in ids_figura:
+            continue
+        limpia, con_lee, lesion = preparar(fila)
+        clic, referencia = clic_y_referencia(lesion)
+        completa = np.array(Image.open(os.path.join(CARPETA_UNION, fila["id"] + ".png"))) > 0
+    else:
+        limpia, con_lee, lesion = preparar(fila)
+        clic, referencia = clic_y_referencia(lesion)
+        completa, _ = segmentar_completa(mejor, con_lee, clic, lado_figura, elegidos.loc[mejor, "parametro"])
+        Image.fromarray((completa * 255).astype(np.uint8)).save(
+            os.path.join(CARPETA_SEGMENTACIONES, fila["id"] + ".png"))
     if fila["id"] in ids_figura:
+        ventana = ventana_alrededor(limpia.shape, clic, lado_figura)
         para_figura[fila["id"]] = (limpia[ventana], referencia[ventana], completa[ventana])
 print(f"{N} segmentaciones guardadas en {CARPETA_SEGMENTACIONES}/")
 
