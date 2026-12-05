@@ -17,13 +17,15 @@
 #   01_clic_y_ventana.png        clic simulado, lesión de referencia y ventanas, en un ejemplo
 #   02_ajuste_parametros.png     Dice medio en ajuste según ventana y parámetro (tolerancia o beta)
 #   03_violines_dice.png         Dice de cada método en evaluación
-#   02b_union.png                por qué funciona la unión: Dice de un método contra el otro y 3 ejemplos
+#   02b_diagnostico.png          qué error comete cada método (se queda corto o se derrama), con ajuste
+#   02c_union.png                la unión: Dice de un método contra el otro y 3 ejemplos
 #   03b_metodos_ejemplo.png      los 2 métodos y la unión sobre una misma imagen
 #   04a_dice_por_clase.png       Dice de cada método en benignas y malignas
 #   04b_dice_vs_tamanio.png      Dice de cada método según el tamaño de la lesión
 #   05_mejores_y_peores.png      las 3 mejores y las 3 peores del método ganador
 # Tablas:
 #   dice_todos.csv               Dice de cada imagen, método, ventana y parámetro
+#   diagnostico_ajuste.csv       lesión afuera y tejido de más de cada método, por imagen de ajuste
 #   dice_union.csv               Dice de la unión y de cada método (con sus parámetros elegidos), por imagen
 #   tabla_evaluacion.csv         resumen por método en evaluación
 #   parametros_elegidos.csv      los parámetros de cada método y cuál es el final (los usa la interfaz)
@@ -38,6 +40,7 @@ import matplotlib
 matplotlib.use("Agg")  # no abrir ventanas: solo guardar archivos
 import matplotlib.pyplot as plt
 from PIL import Image
+from joblib import Parallel, delayed
 from scipy import ndimage
 from scipy.stats import wilcoxon, mannwhitneyu
 
@@ -54,6 +57,11 @@ os.makedirs(CARPETA_SEGMENTACIONES, exist_ok=True)
 # procesamiento (filtro, varianza del ruido, métodos), poner RECALCULAR = True.
 RUTA_DICE = os.path.join(CARPETA_SALIDA, "dice_todos.csv")
 RECALCULAR = False
+# Las segmentaciones se calculan en paralelo, una imagen por núcleo del
+# procesador (-1 = todos los núcleos). Se guardan de a tandas: si el script se
+# corta, la próxima vez sigue desde donde quedó (archivos *_parcial.csv).
+N_NUCLEOS = -1
+TANDA = 50
 
 df = agregar_grupos(armar_tabla())
 df = df[df["clase"] != "normal"].reset_index(drop=True)   # imágenes con lesión
@@ -200,29 +208,55 @@ if os.path.exists(RUTA_DICE) and not RECALCULAR:
     else:
         print(f"{RUTA_DICE} es de otras imágenes o de una versión anterior: se recalcula")
 
-def calcular(combinaciones, imagenes):
+def en_paralelo(funcion, imagenes, ruta_parcial):
+    """Aplica funcion(fila) -> lista de filas de resultados a cada imagen, en
+    paralelo (N_NUCLEOS procesos) y de a tandas de TANDA imágenes. Después de
+    cada tanda guarda lo hecho en ruta_parcial; si el script se corta, la
+    próxima vez retoma desde ahí. Al terminar borra ruta_parcial."""
+    filas = []
+    if os.path.exists(ruta_parcial):
+        filas = pd.read_csv(ruta_parcial).to_dict("records")
+        print(f"  Retomando: {len({f['id'] for f in filas})} imágenes ya calculadas en {ruta_parcial}")
+    hechas = {f["id"] for f in filas}
+    pendientes = imagenes[~imagenes["id"].isin(hechas)]
+    for inicio in range(0, len(pendientes), TANDA):
+        tanda = pendientes.iloc[inicio:inicio + TANDA]
+        for resultado in Parallel(n_jobs=N_NUCLEOS)(delayed(funcion)(fila) for _, fila in tanda.iterrows()):
+            filas.extend(resultado)
+        pd.DataFrame(filas).to_csv(ruta_parcial, index=False)
+        print(f"  {len(hechas) + inicio + len(tanda)} de {len(imagenes)}", flush=True)
+    if os.path.exists(ruta_parcial):
+        os.remove(ruta_parcial)
+    return pd.DataFrame(filas)
+
+
+def calcular(combinaciones, imagenes, nombre="grilla"):
     """Dice de cada imagen para cada (método, ventana, parámetro) de la lista.
     Guarda también si skimage avisó "probability range outside [0, 1]" y qué
-    fracción de la ventana ocupa la segmentación (0 = vacía, 1 = toda)."""
+    fracción de la ventana ocupa la segmentación (0 = vacía, 1 = toda).
+    En paralelo (ver en_paralelo)."""
+    return en_paralelo(lambda fila: calcular_una(fila, combinaciones), imagenes,
+                       os.path.join(CARPETA_SALIDA, f"{nombre}_parcial.csv"))
+
+
+def calcular_una(fila, combinaciones):
+    """Las filas de resultados de una imagen (una por combinación)."""
     filas = []
-    for numero_imagen, (_, fila) in enumerate(imagenes.iterrows(), start=1):
-        limpia, con_lee, lesion = preparar(fila)
-        clic, referencia = clic_y_referencia(lesion)   # la máscara solo se usa acá...
-        for metodo, lado, parametro in combinaciones:
-            with warnings.catch_warnings(record=True) as avisos:
-                warnings.simplefilter("always")
-                completa, ventana = segmentar_completa(metodo, con_lee, clic, lado, parametro)
-            filas.append({
-                "id": fila["id"], "clase": fila["clase"],
-                "metodo": metodo, "ventana": lado, "parametro": parametro,
-                "dice": dice(completa, referencia),          # ...y acá, para evaluar
-                "area": int(referencia.sum()), "desvio": con_lee[ventana].std() / 255,
-                "aviso": any("probability range" in str(a.message) for a in avisos),
-                "fraccion_ventana": completa[ventana].mean(),
-            })
-        if numero_imagen % 50 == 0:
-            print(f"  {numero_imagen} de {len(imagenes)}", flush=True)
-    return pd.DataFrame(filas)
+    limpia, con_lee, lesion = preparar(fila)
+    clic, referencia = clic_y_referencia(lesion)   # la máscara solo se usa acá...
+    for metodo, lado, parametro in combinaciones:
+        with warnings.catch_warnings(record=True) as avisos:
+            warnings.simplefilter("always")
+            completa, ventana = segmentar_completa(metodo, con_lee, clic, lado, parametro)
+        filas.append({
+            "id": fila["id"], "clase": fila["clase"],
+            "metodo": metodo, "ventana": lado, "parametro": parametro,
+            "dice": dice(completa, referencia),          # ...y acá, para evaluar
+            "area": int(referencia.sum()), "desvio": con_lee[ventana].std() / 255,
+            "aviso": any("probability range" in str(a.message) for a in avisos),
+            "fraccion_ventana": completa[ventana].mean(),
+        })
+    return filas
 
 
 if resultados is None:
@@ -294,7 +328,7 @@ else:
     print(f"Extensión de la grilla de Random Walker ({len(imagenes_ajuste)} imágenes de ajuste)...")
     combinaciones = ([("Random Walker", 400, b) for b in GRILLA["Random Walker"]] +
                      [("Random Walker", v, b) for v in VENTANAS_EXTENSION for b in BETAS_EXTENSION])
-    extension = calcular(combinaciones, imagenes_ajuste)
+    extension = calcular(combinaciones, imagenes_ajuste, "extension")
     extension.to_csv(RUTA_EXTENSION, index=False)
 
 
@@ -307,7 +341,7 @@ ajuste, promedios, elegidos = elegir(todos)
 beta_maximo = todos.loc[todos["metodo"] == "Random Walker", "parametro"].max()
 if elegidos.loc["Random Walker", "parametro"] == beta_maximo and beta_maximo < BETA_SIGUIENTE:
     print(f"El mejor beta sigue en el borde ({numero(beta_maximo)}): se agrega beta = {BETA_SIGUIENTE}")
-    nuevas = calcular([("Random Walker", v, BETA_SIGUIENTE) for v in VENTANAS_EXTENSION], imagenes_ajuste)
+    nuevas = calcular([("Random Walker", v, BETA_SIGUIENTE) for v in VENTANAS_EXTENSION], imagenes_ajuste, "beta_siguiente")
     extension = pd.concat([extension, nuevas], ignore_index=True)
     extension.to_csv(RUTA_EXTENSION, index=False)
     todos = con_extension()
@@ -325,7 +359,7 @@ elegida_rw = ((todos["metodo"] == "Random Walker") & (todos["ventana"] == e["ven
 if not elegida_rw.any() and not sigue_subiendo:
     print(f"Calculando Random Walker (ventana {int(e['ventana'])}, beta {numero(e['parametro'])}) "
           f"en las {len(imagenes_evaluacion)} imágenes de evaluación...")
-    nuevas = calcular([("Random Walker", int(e["ventana"]), e["parametro"])], imagenes_evaluacion)
+    nuevas = calcular([("Random Walker", int(e["ventana"]), e["parametro"])], imagenes_evaluacion, "rw_evaluacion")
     extension = pd.concat([extension, nuevas], ignore_index=True)
     extension.to_csv(RUTA_EXTENSION, index=False)
     todos = con_extension()
@@ -416,9 +450,142 @@ guardar_figura("02_ajuste_parametros.png")
 
 
 # ---------------------------------------------------------------------------
-# BLOQUE 2b. Unión de los dos métodos.
-# En el ajuste se ve que cada método falla de forma distinta, y que los dos
-# tienden a quedarse CORTOS (casi nunca a derramarse):
+# BLOQUE 2b. Diagnóstico: ¿qué error comete cada método? (SOLO ajuste)
+# El Dice dice CUÁNTO se equivoca un método, pero no DE QUÉ FORMA. Antes de
+# proponer una mejora separamos el error en dos partes, cada una como
+# fracción del área de la lesión de referencia (así se comparan lesiones de
+# distinto tamaño):
+#   - lesión que quedó afuera = |referencia sin segmentación| / |referencia|
+#     (el método se quedó CORTO: falsos negativos);
+#   - tejido de más           = |segmentación sin referencia| / |referencia|
+#     (el método se DERRAMÓ: falsos positivos).
+# Y medimos si los dos métodos fallan en los mismos lugares:
+#   - de la lesión que region growing deja afuera, qué fracción cubre Random
+#     Walker (si es alta, uno completa al otro);
+#   - de lo que Random Walker agrega por fuera de region growing, qué fracción
+#     es lesión (si es alta, sumarlo trae más lesión que tejido sano).
+# Cada método con sus parámetros elegidos en el bloque 2. Se calcula solo en
+# ajuste: la decisión de combinarlos sale de acá, y la evaluación queda
+# intacta para medir el resultado. Se guarda en diagnostico_ajuste.csv.
+# Figura (02b): las dos partes del error por método, cada imagen como punto
+# (corte contra derrame) y cuánto de lo que deja afuera region growing cubre
+# Random Walker.
+# ---------------------------------------------------------------------------
+titulo("BLOQUE 2b. Diagnóstico: qué error comete cada método (subconjunto de ajuste)")
+
+e_rg, e_rw = elegidos.loc["Region growing"], elegidos.loc["Random Walker"]
+PARAMETROS_UNION = {"lado_rg": int(e_rg["ventana"]), "tolerancia": float(e_rg["parametro"]),
+                    "lado_rw": int(e_rw["ventana"]), "beta": float(e_rw["parametro"])}
+RUTA_DIAGNOSTICO = os.path.join(CARPETA_SALIDA, "diagnostico_ajuste.csv")
+DERRAME_GRANDE = 0.5   # tejido de más mayor que media lesión
+
+
+def diagnostico_una(fila):
+    """Las dos partes del error de cada método (y de su unión) en una imagen."""
+    limpia, con_lee, lesion = preparar(fila)
+    clic, referencia = clic_y_referencia(lesion)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        union_m, rg, rw = segmentar_union(con_lee, clic, **PARAMETROS_UNION)
+    area = referencia.sum()
+    r = {"id": fila["id"], "clase": fila["clase"], **PARAMETROS_UNION}
+    for nombre, m in [("rg", rg), ("rw", rw), ("union", union_m)]:
+        r[f"afuera {nombre}"] = (referencia & ~m).sum() / area
+        r[f"de mas {nombre}"] = (m & ~referencia).sum() / area
+    falta_rg = referencia & ~rg               # lo que region growing dejó afuera
+    agrega_rw = rw & ~rg                      # lo que Random Walker suma a region growing
+    r["rw cubre"] = (rw & falta_rg).sum() / falta_rg.sum() if falta_rg.any() else np.nan
+    r["agregado es lesion"] = (agrega_rw & referencia).sum() / agrega_rw.sum() if agrega_rw.any() else np.nan
+    return [r]
+
+
+diagnostico = None
+if os.path.exists(RUTA_DIAGNOSTICO) and not RECALCULAR:
+    guardado = pd.read_csv(RUTA_DIAGNOSTICO)
+    mismos = all(k in guardado and np.isclose(guardado[k].iloc[0], v) for k, v in PARAMETROS_UNION.items())
+    if set(guardado["id"]) == set(imagenes_ajuste["id"]) and mismos:
+        diagnostico = guardado
+        print(f"Diagnóstico leído de {RUTA_DIAGNOSTICO} (no se recalcula)")
+if diagnostico is None:
+    print(f"Calculando el diagnóstico en las {len(imagenes_ajuste)} imágenes de ajuste...")
+    diagnostico = en_paralelo(diagnostico_una, imagenes_ajuste, os.path.join(CARPETA_SALIDA, "diagnostico_parcial.csv"))
+    diagnostico.to_csv(RUTA_DIAGNOSTICO, index=False)
+    print(f"Diagnóstico guardado en {RUTA_DIAGNOSTICO}")
+
+
+def pct(x, decimales=0):
+    return numero(100 * x, decimales) + " %"
+
+
+NOMBRES_CORTOS = {"rg": "Region growing", "rw": "Random Walker", "union": "Unión"}
+print(f"\n1) ¿De qué forma se equivoca cada método? Mediana sobre las {len(diagnostico)} imágenes de ajuste,")
+print("   en % del área de la lesión de referencia:\n")
+print(f"   {'':16}{'lesión que queda afuera':>25}{'tejido de más':>16}{'imágenes donde':>17}{'derrames':>11}")
+print(f"   {'':16}{'(se queda corto)':>25}{'(se derrama)':>16}{'domina el corte':>17}{'grandes*':>11}")
+for k in ["rg", "rw"]:
+    afuera, demas = diagnostico[f"afuera {k}"], diagnostico[f"de mas {k}"]
+    print(f"   {NOMBRES_CORTOS[k]:16}{pct(afuera.median()):>25}{pct(demas.median(), 1):>16}"
+          f"{pct((afuera > demas).mean()):>17}{pct((demas > DERRAME_GRANDE).mean()):>11}")
+print(f"   * tejido de más mayor que el {pct(DERRAME_GRANDE)} del área de la lesión")
+print("   -> Los dos se quedan CORTOS: dejan afuera mucha más lesión que el tejido que agregan.")
+
+cubre = diagnostico["rw cubre"].dropna()
+es_lesion = diagnostico["agregado es lesion"].dropna()
+print("\n2) ¿Fallan en los mismos lugares?")
+print(f"   De la lesión que region growing deja afuera, Random Walker cubre en mediana el {pct(cubre.median())}"
+      f" (en el {pct((cubre >= 0.5).mean())} de las imágenes cubre la mitad o más).")
+print(f"   De lo que Random Walker agrega por fuera de region growing, en mediana el {pct(es_lesion.median())}"
+      f" es lesión (es mayoría lesión en el {pct((es_lesion > 0.5).mean())} de las imágenes).")
+print("   -> Se equivocan en lugares distintos: lo que a uno le falta, el otro lo suele tener.")
+print("\n3) Conclusión: si el error dominante es quedarse corto y cada método deja afuera partes distintas,")
+print("   juntarlos (la UNIÓN: lesión = lo que marque cualquiera de los dos) recupera lesión a cambio de")
+print("   poco tejido de más. Es una hipótesis armada solo con ajuste; el bloque 2c la pone a prueba.")
+
+# 02b: diagnóstico
+fig, ejes = plt.subplots(1, 3, figsize=(18, 5.5))
+eje = ejes[0]
+x = np.arange(2)
+for j, (k, color) in enumerate([("rg", "#c8553d"), ("rw", "#2a78b5")]):
+    medianas = [diagnostico[f"afuera {k}"].median(), diagnostico[f"de mas {k}"].median()]
+    q1 = [diagnostico[f"afuera {k}"].quantile(0.25), diagnostico[f"de mas {k}"].quantile(0.25)]
+    q3 = [diagnostico[f"afuera {k}"].quantile(0.75), diagnostico[f"de mas {k}"].quantile(0.75)]
+    barras = eje.bar(x + (j - 0.5) * 0.38, 100 * np.array(medianas), 0.36, color=color, label=NOMBRES_CORTOS[k],
+                     yerr=100 * np.array([np.subtract(medianas, q1), np.subtract(q3, medianas)]), capsize=4)
+    for b, m, arriba in zip(barras, medianas, q3):
+        eje.text(b.get_x() + b.get_width() / 2, 100 * arriba + 1.5, pct(m, 1), ha="center", fontweight="bold")
+eje.set_xticks(x, ["Lesión que queda afuera\n(se queda corto)", "Tejido de más\n(se derrama)"])
+eje.set_ylabel("% del área de la lesión (mediana y cuartiles)")
+eje.set_ylim(top=eje.get_ylim()[1] + 8)
+eje.set_title("Los dos métodos se quedan cortos")
+eje.legend()
+eje = ejes[1]
+limite = 1.0
+for k, color in [("rg", "#c8553d"), ("rw", "#2a78b5")]:
+    eje.scatter(100 * diagnostico[f"afuera {k}"].clip(upper=limite), 100 * diagnostico[f"de mas {k}"].clip(upper=limite),
+                s=14, alpha=0.6, color=color, label=NOMBRES_CORTOS[k])
+eje.plot([0, 100], [0, 100], "k--", linewidth=1)
+eje.text(70, 8, "se queda corto", ha="center", fontsize=11)
+eje.text(25, 85, "se derrama", ha="center", fontsize=11)
+eje.set_xlabel("Lesión que queda afuera (%)")
+eje.set_ylabel("Tejido de más (%, recortado en 100)")
+eje.set_title("Cada punto = una imagen de ajuste")
+eje.legend()
+eje = ejes[2]
+eje.hist(100 * cubre, bins=np.linspace(0, 100, 21), color="#2a78b5", edgecolor="white")
+eje.axvline(100 * cubre.median(), color="k", linestyle="--", label=f"mediana {pct(cubre.median())}")
+eje.set_xlabel("% de lo que region growing dejó afuera que cubre Random Walker")
+eje.set_ylabel("Imágenes de ajuste")
+eje.set_title("Fallan en lugares distintos")
+eje.legend()
+plt.suptitle("Diagnóstico con las imágenes de ajuste: por qué tiene sentido unir los dos métodos")
+plt.tight_layout()
+guardar_figura("02b_diagnostico.png", dpi=100)
+
+
+# ---------------------------------------------------------------------------
+# BLOQUE 2c. Unión de los dos métodos.
+# El diagnóstico (2b) mostró que los dos métodos se quedan CORTOS y que
+# dejan afuera partes distintas:
 #   - Random Walker sigue mejor el borde, pero cuando falla se queda en una
 #     región chica alrededor del clic;
 #   - region growing casi nunca fracasa, pero se frena antes del borde.
@@ -430,7 +597,10 @@ guardar_figura("02_ajuste_parametros.png")
 # segmentaciones_union/ para el bloque 5) y se guarda el Dice de la unión y
 # de cada método. Tarda (Random Walker con ventana grande): se guarda en
 # dice_union.csv y se reusa si los parámetros no cambiaron.
-# Figura (02b), con las imágenes de AJUSTE:
+# Además se vuelve a mirar el error partido en dos: la unión debería dejar
+# afuera menos lesión a cambio de algo más de tejido (el costo: más derrames
+# grandes, porque suma también los derrames de cada método).
+# Figura (02c), con las imágenes de AJUSTE:
 #   - Dice de Random Walker contra Dice de region growing, coloreado por el
 #     Dice de la unión: los fracasos de Random Walker (abajo) quedan
 #     rescatados por region growing;
@@ -439,14 +609,11 @@ guardar_figura("02_ajuste_parametros.png")
 #     growing, y la limitación: la peor unión (cuando fallan los dos, la unión
 #     no puede arreglarlo).
 # ---------------------------------------------------------------------------
-titulo("BLOQUE 2b. Unión de region growing y Random Walker")
+titulo("BLOQUE 2c. Unión de region growing y Random Walker")
 
 RUTA_UNION = os.path.join(CARPETA_SALIDA, "dice_union.csv")
 CARPETA_UNION = os.path.join(CARPETA_SALIDA, "segmentaciones_union")
 os.makedirs(CARPETA_UNION, exist_ok=True)
-e_rg, e_rw = elegidos.loc["Region growing"], elegidos.loc["Random Walker"]
-PARAMETROS_UNION = {"lado_rg": int(e_rg["ventana"]), "tolerancia": float(e_rg["parametro"]),
-                    "lado_rw": int(e_rw["ventana"]), "beta": float(e_rw["parametro"])}
 print("Parámetros (elegidos con ajuste): region growing ventana {lado_rg} px, tolerancia {tolerancia:g}; "
       "Random Walker ventana {lado_rw} px, beta {beta:g}".format(**PARAMETROS_UNION))
 
@@ -460,8 +627,7 @@ if os.path.exists(RUTA_UNION) and not RECALCULAR:
 if union is None:
     print(f"Calculando la unión en las {N} imágenes (tarda: Random Walker con ventana de "
           f"{PARAMETROS_UNION['lado_rw']} px)...")
-    filas = []
-    for numero_imagen, (_, fila) in enumerate(df.iterrows(), start=1):
+    def union_una(fila):
         limpia, con_lee, lesion = preparar(fila)
         clic, referencia = clic_y_referencia(lesion)
         with warnings.catch_warnings():
@@ -469,13 +635,13 @@ if union is None:
             mascara_union, rg, rw = segmentar_union(con_lee, clic, **PARAMETROS_UNION)
         Image.fromarray((mascara_union * 255).astype(np.uint8)).save(
             os.path.join(CARPETA_UNION, fila["id"] + ".png"))
-        filas.append({"id": fila["id"], "clase": fila["clase"],
-                      "dice union": dice(mascara_union, referencia),
-                      "dice rg": dice(rg, referencia), "dice rw": dice(rw, referencia),
-                      "area union": int(mascara_union.sum()), "area rg": int(rg.sum()),
-                      "area rw": int(rw.sum()), **PARAMETROS_UNION})
-        if numero_imagen % 50 == 0:
-            print(f"  {numero_imagen} de {N}", flush=True)
+        return [{"id": fila["id"], "clase": fila["clase"],
+                 "dice union": dice(mascara_union, referencia),
+                 "dice rg": dice(rg, referencia), "dice rw": dice(rw, referencia),
+                 "area union": int(mascara_union.sum()), "area rg": int(rg.sum()),
+                 "area rw": int(rw.sum()), **PARAMETROS_UNION}]
+
+    filas = en_paralelo(union_una, df, os.path.join(CARPETA_SALIDA, "union_parcial.csv")).to_dict("records")
     union = pd.DataFrame(filas)
     union.to_csv(RUTA_UNION, index=False)
     print(f"Unión guardada en {RUTA_UNION}")
@@ -494,7 +660,16 @@ print(f"  Fracasos: region growing {numero(100 * (union_ajuste['dice rg'] < UMBR
       f"Random Walker {numero(100 * falla_rw.mean(), 1)} %, "
       f"unión {numero(100 * (union_ajuste['dice union'] < UMBRAL_FRACASO).mean(), 1)} %")
 
-# 02b: por qué funciona la unión (ajuste)
+print("\n  ¿Se cumplió lo que predijo el diagnóstico? Mediana en ajuste, en % del área de la lesión:")
+print(f"  {'':16}{'lesión afuera':>15}{'tejido de más':>15}{'derrames grandes':>18}")
+for k in ["rg", "rw", "union"]:
+    afuera, demas = diagnostico[f"afuera {k}"], diagnostico[f"de mas {k}"]
+    print(f"  {NOMBRES_CORTOS[k]:16}{pct(afuera.median()):>15}{pct(demas.median(), 1):>15}"
+          f"{pct((demas > DERRAME_GRANDE).mean()):>18}")
+print("  -> La unión deja afuera menos lesión que cualquiera de los dos; el costo es más tejido de más y")
+print("     más derrames grandes (suma los derrames de los dos). El balance lo dice el Dice de arriba.")
+
+# 02c: por qué funciona la unión (ajuste)
 los_dos_andan = (union_ajuste["dice rg"] >= 0.5) & (union_ajuste["dice rw"] >= 0.5)
 ejemplos = {
     "Random Walker falla, RG lo rescata": union_ajuste.loc[falla_rw].sort_values("dice union", ascending=False)["id"].iloc[0],
@@ -530,7 +705,7 @@ for k, (nombre, id_ejemplo) in enumerate(ejemplos.items(), start=2):
     eje.axis("off")
 plt.suptitle("Unión (amarillo grueso): verde = manual, rojo = region growing, celeste = Random Walker")
 plt.tight_layout()
-guardar_figura("02b_union.png", dpi=100)
+guardar_figura("02c_union.png", dpi=100)
 
 
 
@@ -540,7 +715,7 @@ guardar_figura("02b_union.png", dpi=100)
 # referencia. 1 = coinciden exacto; 0 = no se tocan.
 # Tabla con Dice medio y mediano, % de imágenes con Dice >= 0,8 (buena
 # segmentación) y % con Dice < 0,2 (fracaso), ordenada de mayor a menor.
-# Incluye la unión (bloque 2b). Después, el mejor método contra cada uno de
+# Incluye la unión (bloque 2c). Después, el mejor método contra cada uno de
 # los otros con Wilcoxon pareado (las mismas imágenes con los dos métodos).
 # Figura extra (03b): los métodos y la unión sobre una misma imagen de evaluación, la
 # de Dice mediano del mejor método (un caso típico, ni el mejor ni el peor).
@@ -679,7 +854,7 @@ guardar_figura("04b_dice_vs_tamanio.png")
 # BLOQUE 5. Mejores y peores segmentaciones, y guardado para el paso 6.
 # Guardamos la segmentación del mejor método de cada imagen con lesión como
 # PNG (blanco = lesión) en outputs/paso5_segmentacion/segmentaciones/ (la usa
-# el paso 6). Si el mejor es la unión, se copian las del bloque 2b (ya
+# el paso 6). Si el mejor es la unión, se copian las del bloque 2c (ya
 # calculadas); si no, se segmenta con el método y sus parámetros.
 # parametros_elegidos.csv guarda los parámetros de los dos métodos y cuál es
 # el final (columna "final"), para que la interfaz segmente igual.
