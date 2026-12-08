@@ -16,9 +16,9 @@
 # Figuras:
 #   01_clic_y_ventana.png        clic simulado, lesión de referencia y ventanas, en un ejemplo
 #   02_ajuste_parametros.png     Dice medio en ajuste según ventana y parámetro (tolerancia o beta)
-#   03_violines_dice.png         Dice de cada método en evaluación
 #   02b_diagnostico.png          qué error comete cada método (se queda corto o se derrama), con ajuste
 #   02c_union.png                la unión: Dice de un método contra el otro y 3 ejemplos
+#   03_violines_dice.png         Dice de cada método en evaluación
 #   03b_metodos_ejemplo.png      los 2 métodos y la unión sobre una misma imagen
 #   04a_dice_por_clase.png       Dice de cada método en benignas y malignas
 #   04b_dice_vs_tamanio.png      Dice de cada método según el tamaño de la lesión
