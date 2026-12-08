@@ -18,10 +18,12 @@
 #   01_perfil_y_tophat.png        perfil de grises y top-hat sobre una cruz real
 #   02a_tophat_tejido.png         histograma del top-hat en el tejido, con el umbral
 #   02b_pasos_deteccion.png       los pasos de la detección sobre un ejemplo
+#   02c_revision_histeresis.png   marcas perdidas con la histéresis (sale del bloque 4c)
 #   03_relleno_ejemplos.png       original, marcas, Telea y biharmónico en 3 ejemplos
 #   04a_deteccion_por_brillo.png  % de cruces sintéticas detectadas según el tejido
 #   04b_psnr_telea_vs_bih.png     PSNR de los dos métodos en cada cruz sintética
 #   04c_ejemplo_cruz.png          una cruz sintética: original, con cruz, rellenos y error
+#   04d_histeresis.png            elección del umbral débil de la histéresis
 #   05a_pct_marcas.png            % de la imagen ocupado por marcas, por clase
 #   05b_antes_despues.png         las imágenes con más marcas, antes y después
 
@@ -36,6 +38,7 @@ import cv2
 from skimage.morphology import disk, opening, dilation
 from skimage.restoration import inpaint_biharmonic
 from skimage.measure import label, regionprops
+from skimage.filters import apply_hysteresis_threshold
 from scipy.stats import wilcoxon
 
 from comun import CLASES, armar_tabla, cargar, agregar_grupos, ruta_limpia, guardar_limpia, cargar_limpia
@@ -193,7 +196,8 @@ print("  -> Un umbral de brillo marcaría tejido como marca y no vería las marc
 #   01:  el perfil de grises y el top-hat de la misma fila, con el umbral.
 #   02a: histograma del top-hat en el tejido (escala log), con el umbral.
 #   02b: los pasos de la detección sobre "malignant (12)": original, top-hat,
-#        candidatos (top-hat >= 100), marcas (rojo) y fibras descartadas
+#        candidatos (umbral con histéresis: >= 100, o >= 60 y pegado a uno
+#        >= 100), marcas (rojo) y fibras descartadas
 #        (celeste), y la máscara final agrandada.
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 2. Detección con top-hat blanco")
@@ -211,12 +215,19 @@ print(f"Píxeles de tejido con top-hat >= {marcas.UMBRAL_TOPHAT}: "
 print(f"  -> Umbral = {marcas.UMBRAL_TOPHAT}: por encima de casi todo el tejido y por debajo de las marcas.")
 print("     Lo poco de tejido que pasa el umbral son fibras finas, que se descartan por forma.")
 
-# Cuántos objetos candidatos (top-hat >= umbral) se descartan como fibras, con
+
+def candidatos_histeresis(imagen):
+    """Candidatos como en detectar_marcas: >= 100, o >= el umbral débil y pegado a uno >= 100."""
+    return apply_hysteresis_threshold(tophat_blanco(imagen), marcas.UMBRAL_TOPHAT_DEBIL - 0.5,
+                                      marcas.UMBRAL_TOPHAT - 0.5)
+
+
+# Cuántos objetos candidatos (umbral con histéresis) se descartan como fibras, con
 # las mismas reglas de forma que detectar_marcas (marcas.py), en las 761 imágenes.
 candidatos_total, fibras_total = 0, 0
 for _, fila in df.iterrows():
     imagen, _ = cargar(fila)
-    for objeto in regionprops(label(tophat_blanco(imagen) >= marcas.UMBRAL_TOPHAT)):
+    for objeto in regionprops(label(candidatos_histeresis(imagen))):
         candidatos_total += 1
         largo = objeto.axis_major_length
         elongacion = largo / max(objeto.axis_minor_length, 1)
@@ -224,7 +235,7 @@ for _, fila in df.iterrows():
         if (elongacion >= marcas.FIBRA_ELONGACION and largo >= marcas.FIBRA_LARGO
                 and inclinacion <= marcas.FIBRA_INCLINACION):
             fibras_total += 1
-print(f"\nObjetos candidatos (top-hat >= {marcas.UMBRAL_TOPHAT}) en las {len(df)} imágenes: {candidatos_total}")
+print(f"\nObjetos candidatos (histéresis {marcas.UMBRAL_TOPHAT_DEBIL}–{marcas.UMBRAL_TOPHAT}) en las {len(df)} imágenes: {candidatos_total}")
 print(f"Descartados como fibras: {fibras_total} ({numero(100 * fibras_total / candidatos_total, 1)} %)")
 
 # 01: perfil de grises y top-hat
@@ -270,8 +281,8 @@ ejes[0].set_title("1. Original")
 ejes[1].imshow(th12, cmap="magma", vmin=0, vmax=200)
 ejes[1].set_title("2. Top-hat (claro = sobresale de su entorno)")
 ejes[2].imshow(img12, cmap="gray", vmin=0, vmax=255)
-rojo_encima(ejes[2], th12 >= marcas.UMBRAL_TOPHAT, (1, 1, 0))
-ejes[2].set_title(f"3. Candidatos: top-hat >= {marcas.UMBRAL_TOPHAT} (amarillo)")
+rojo_encima(ejes[2], candidatos_histeresis(img12), (1, 1, 0))
+ejes[2].set_title(f"3. Candidatos: histéresis {marcas.UMBRAL_TOPHAT_DEBIL}–{marcas.UMBRAL_TOPHAT} (amarillo)")
 ejes[3].imshow(img12, cmap="gray", vmin=0, vmax=255)
 rojo_encima(ejes[3], marcas12)
 rojo_encima(ejes[3], fibras12, (0, 0.8, 1))
@@ -354,6 +365,7 @@ cruz[c - GROSOR:c + GROSOR + 1, c - MEDIO:c + MEDIO + 1] = True   # brazo horizo
 rng = np.random.default_rng(0)
 cache = {}   # para no recalcular imagen, lesión y marcas de la misma imagen
 brillo, detectada, psnr_telea, psnr_bih = [], [], [], []
+recortes = []   # el recorte original de cada cruz (lo reusa el bloque 4b)
 ejemplo_cruz = None
 
 while len(brillo) < N_CRUCES:
@@ -376,6 +388,7 @@ while len(brillo) < N_CRUCES:
     original = img[y - R_RECORTE:y + R_RECORTE + 1, x - R_RECORTE:x + R_RECORTE + 1].copy()
     con_cruz = original.copy()
     con_cruz[cruz] = VALOR
+    recortes.append(original)
 
     # a) Detección
     detectado = detectar_marcas(con_cruz)
@@ -491,6 +504,194 @@ if ejemplo_cruz is not None:
 
 
 # ---------------------------------------------------------------------------
+# BLOQUE 4b. Umbral con histéresis: elección del umbral débil.
+# detectar_marcas (marcas.py) acepta un umbral débil: un píxel es candidato si
+# su top-hat es >= 100, o si es >= el umbral débil y está pegado a un píxel
+# >= 100. Probamos umbral débil = 100 (sin histéresis, como antes), 90, ..., 50.
+# Para cada valor medimos, con las MISMAS 600 cruces del bloque 4:
+#   - % de cruces detectadas completas, en total y por brillo del tejido;
+#   - % de falsos positivos seguros: en cada recorte, la zona del sorteo
+#     alrededor de la cruz (cruz + 15 px de margen, sin lesión ni marcas
+#     reales), sin contar la cruz agrandada 2 px. Ahí sabemos que no hay
+#     marcas, así que todo lo marcado es error.
+# Y en las 761 imágenes reales:
+#   - % de píxeles marcados de más respecto de u = 100, dentro del tejido sin
+#     marcas (mismo criterio que el bloque 0, con las marcas de u = 100).
+#     No son todos errores: algunos pueden ser marcas reales que con 100 no se
+#     detectaban. Con u = 100 da 0 por construcción.
+# Regla de elección: el umbral débil más bajo antes de que los falsos
+# positivos seguros crezcan bruscamente (codo de la curva). En números: el
+# umbral justo antes del mayor aumento (en puntos de %) de los falsos positivos
+# seguros al pasar al umbral siguiente. Se imprime también cuántas veces se
+# multiplica el error respecto del umbral anterior, para ver el salto.
+# Figura 04d: a la izquierda, % de cruces detectadas por brillo del tejido
+# (una línea por umbral débil); a la derecha, las dos medidas de marcado de más.
+# ---------------------------------------------------------------------------
+titulo("BLOQUE 4b. Umbral con histéresis: elección del umbral débil")
+
+UMBRALES_DEBILES = [100, 90, 80, 70, 60, 50]   # 100 = sin histéresis
+
+# Zona segura de cada recorte: el cuadrado del sorteo, sin la cruz agrandada 2 px
+L = MEDIO + LEJOS
+zona_segura = np.zeros_like(cruz)
+zona_segura[c - L:c + L + 1, c - L:c + L + 1] = True
+zona_segura &= ~dilation(cruz, disk(2))
+
+# a) Cruces sintéticas
+detectadas_u, fp_seguros_u = {}, {}
+for u in UMBRALES_DEBILES:
+    detectadas_esta, marcados = [], 0
+    for original in recortes:
+        con_cruz = original.copy()
+        con_cruz[cruz] = VALOR
+        mascara = detectar_marcas(con_cruz, umbral_debil=u)
+        detectadas_esta.append(mascara[cruz].all())
+        marcados += (mascara & zona_segura).sum()
+    detectadas_u[u] = np.array(detectadas_esta)
+    fp_seguros_u[u] = 100 * marcados / (zona_segura.sum() * len(recortes))
+
+# b) Imágenes reales: píxeles de tejido marcados de más respecto de u = 100
+de_mas = {u: 0 for u in UMBRALES_DEBILES}
+tejido_total = 0
+for _, fila in df.iterrows():
+    img, _ = cargar(fila)
+    referencia = detectar_marcas(img, umbral_debil=marcas.UMBRAL_TOPHAT)
+    tejido = ~dilation(referencia, disk(2)) & (img > 0)
+    tejido_total += tejido.sum()
+    for u in UMBRALES_DEBILES:
+        de_mas[u] += (detectar_marcas(img, umbral_debil=u) & tejido).sum()
+pct_de_mas = {u: 100 * de_mas[u] / tejido_total for u in UMBRALES_DEBILES}
+
+# Tabla
+en_100_139 = (brillo >= 100) & (brillo < 140)
+print(f"Cruces sintéticas: {len(recortes)} (las mismas del bloque 4); "
+      f"sobre tejido 100–139: {en_100_139.sum()}")
+print(f"Zona segura: {zona_segura.sum()} píxeles por recorte\n")
+print("   Umbral   % cruces     % detectadas     % falsos positivos   % marcados de más")
+print("   débil    detectadas   tejido 100–139   seguros (cruces)     respecto de u = 100")
+for u in UMBRALES_DEBILES:
+    print(f"   {u:5d}    {numero(100 * detectadas_u[u].mean(), 1):>7s} %   "
+          f"{numero(100 * detectadas_u[u][en_100_139].mean(), 1):>9s} %      "
+          f"{numero(fp_seguros_u[u], 3):>9s} %          {numero(pct_de_mas[u], 3):>9s} %")
+
+# Elección
+print("\nCuánto crecen los falsos positivos seguros al bajar el umbral débil:")
+aumentos = []
+for anterior, u in zip(UMBRALES_DEBILES[:-1], UMBRALES_DEBILES[1:]):
+    aumento = fp_seguros_u[u] - fp_seguros_u[anterior]
+    aumentos.append(aumento)
+    veces = f"x {numero(fp_seguros_u[u] / fp_seguros_u[anterior], 1)}" if fp_seguros_u[anterior] > 0 else "—  (el anterior es 0)"
+    print(f"   {anterior:3d} -> {u:3d}:  {'+' if aumento >= 0 else '−'}{numero(abs(aumento), 3)} puntos   {veces}")
+elegido = UMBRALES_DEBILES[int(np.argmax(aumentos))]   # el umbral justo antes del mayor salto
+print(f"\nUmbral débil elegido: {elegido} (el más bajo antes de que los falsos positivos "
+      f"seguros crezcan bruscamente: codo de la curva)")
+if elegido != marcas.UMBRAL_TOPHAT_DEBIL:
+    print(f"   marcas.py usa UMBRAL_TOPHAT_DEBIL = {marcas.UMBRAL_TOPHAT_DEBIL}. Para usar {elegido},")
+    print("   cambiarlo y volver a correr este script con RECALCULAR = True.")
+
+# 04d: detección por brillo (izquierda) y marcado de más (derecha)
+colores_u = plt.cm.viridis(np.linspace(0, 0.85, len(UMBRALES_DEBILES)))
+rangos_con_datos = [d for d in rangos if ((brillo >= d) & (brillo < d + 20)).any()]
+fig, ejes = plt.subplots(1, 2, figsize=(14, 5))
+for u, color in zip(UMBRALES_DEBILES, colores_u):
+    pcts = [100 * detectadas_u[u][(brillo >= d) & (brillo < d + 20)].mean() for d in rangos_con_datos]
+    nombre = f"{u} (sin histéresis)" if u == marcas.UMBRAL_TOPHAT else str(u)
+    ejes[0].plot(range(len(rangos_con_datos)), pcts, "o-", color=color, linewidth=2,
+                 markersize=5, label=nombre)
+ejes[0].set_xticks(range(len(rangos_con_datos)), [f"{d}–{d + 19}" for d in rangos_con_datos],
+                   rotation=45, ha="right")
+ejes[0].set_ylim(0, 105)
+ejes[0].set_xlabel("Brillo medio del tejido debajo de la cruz (nivel de gris)")
+ejes[0].set_ylabel("% de cruces detectadas completas")
+ejes[0].set_title("Cruces sintéticas detectadas según el tejido de abajo")
+ejes[0].legend(title="Umbral débil", fontsize=9)
+
+ejes[1].plot(UMBRALES_DEBILES, [fp_seguros_u[u] for u in UMBRALES_DEBILES], "o-", color="tab:red",
+             linewidth=2, label="falsos positivos seguros (zona sin marcas de las cruces)")
+ejes[1].plot(UMBRALES_DEBILES, [pct_de_mas[u] for u in UMBRALES_DEBILES], "s--", color="#5a5a5a",
+             linewidth=2, label="marcados de más respecto de u = 100 (imágenes reales)")
+ejes[1].axvline(elegido, color="black", linestyle=":", linewidth=1, label=f"elegido = {elegido}")
+ejes[1].invert_xaxis()   # de 100 (sin histéresis) a 50 (más permisivo)
+ejes[1].set_xticks(UMBRALES_DEBILES)
+ejes[1].set_xlabel("Umbral débil")
+ejes[1].set_ylabel("% de píxeles marcados")
+ejes[1].yaxis.set_major_formatter(lambda v, _: numero(v, 2))   # coma decimal
+ejes[1].set_title("Marcado de más según el umbral débil")
+ejes[1].legend(fontsize=9)
+for eje in ejes:
+    eje.spines[["top", "right"]].set_visible(False)
+plt.suptitle("Umbral con histéresis: cuánto mejora la detección y cuánto marca de más")
+plt.tight_layout()
+guardar_figura("04d_histeresis.png")
+
+
+# ---------------------------------------------------------------------------
+# BLOQUE 4c. Revisión de la histéresis en las imágenes reales.
+# Con la histéresis un objeto puede crecer con los píxeles débiles hasta quedar
+# largo y horizontal, y descartarse como fibra. Las cruces sintéticas no lo
+# muestran (una cruz no tiene forma de fibra), así que comparamos, imagen por
+# imagen, la máscara de u = 100 (sin histéresis) con la de la histéresis 60:
+#   - en cuántas imágenes la histéresis marca menos píxeles y en cuántas más;
+#   - cuántas imágenes quedan sin ninguna marca.
+# Figura 02c: las 8 imágenes que más píxeles de marca perdieron (4 de las que
+# quedaron sin marcas y las 4 siguientes que más perdieron), con zoom de
+# 161 x 161 px donde se concentran los píxeles perdidos: original, u = 100 e
+# histéresis 60 (rojo = marca, celeste = fibra descartada).
+# Resultado: lo que se deja de marcar son granitos sobre fibras (falsos
+# positivos del método viejo); las marcas reales se siguen detectando.
+# ---------------------------------------------------------------------------
+titulo("BLOQUE 4c. Revisión de la histéresis en las imágenes reales")
+
+SIN_HISTERESIS = marcas.UMBRAL_TOPHAT   # umbral débil = fuerte: sin histéresis
+filas_rev = []
+for _, fila in df.iterrows():
+    img, _ = cargar(fila)
+    vieja = detectar_marcas(img, umbral_debil=SIN_HISTERESIS)
+    nueva = detectar_marcas(img)
+    filas_rev.append({"id": fila["id"], "vieja": vieja.sum(), "nueva": nueva.sum(),
+                      "perdidos": (vieja & ~nueva).sum()})
+rev = pd.DataFrame(filas_rev)
+
+print(f"Píxeles de marca por imagen, u = 100 vs. histéresis {marcas.UMBRAL_TOPHAT_DEBIL} ({len(df)} imágenes):")
+print(f"  La histéresis marca MENOS que u = 100: {(rev['nueva'] < rev['vieja']).sum()} imágenes")
+print(f"  La histéresis marca MÁS que u = 100:   {(rev['nueva'] > rev['vieja']).sum()} imágenes")
+print(f"  Igual:                                 {(rev['nueva'] == rev['vieja']).sum()} imágenes")
+print(f"  Sin ninguna marca: u = 100 {(rev['vieja'] == 0).sum()}, histéresis {(rev['nueva'] == 0).sum()}")
+print("  -> Lo que se deja de marcar son granitos sobre fibras (falsos positivos de u = 100), ver 02c.")
+
+# 02c: las 8 imágenes que más perdieron
+quedan_vacias = rev[(rev["vieja"] > 0) & (rev["nueva"] == 0)].sort_values("perdidos", ascending=False)
+elegidas = list(quedan_vacias["id"].head(4))
+otras = rev[~rev["id"].isin(elegidas)].sort_values("perdidos", ascending=False)
+elegidas += list(otras["id"].head(8 - len(elegidas)))
+
+R_ZOOM = 80   # recorte de 161 x 161
+fig, ejes = plt.subplots(len(elegidas), 3, figsize=(12, 4.2 * len(elegidas)))
+for i, id_imagen in enumerate(elegidas):
+    img, _ = cargar(fila_por_id(id_imagen))
+    versiones = [("u = 100 (sin histéresis)", detectar_marcas(img, umbral_debil=SIN_HISTERESIS, devolver_fibras=True)),
+                 (f"histéresis {marcas.UMBRAL_TOPHAT_DEBIL}", detectar_marcas(img, devolver_fibras=True))]
+    # centro del zoom: donde más píxeles de marca se perdieron (suma en ventanas de 81 x 81)
+    perdidos = (versiones[0][1][0] & ~versiones[1][1][0]).astype(float)
+    densidad = cv2.boxFilter(perdidos, -1, (81, 81), normalize=False)
+    y, x = np.unravel_index(np.argmax(densidad), densidad.shape)
+    y0, x0 = max(y - R_ZOOM, 0), max(x - R_ZOOM, 0)
+    zoom = (slice(y0, y0 + 2 * R_ZOOM + 1), slice(x0, x0 + 2 * R_ZOOM + 1))
+    ejes[i, 0].imshow(img[zoom], cmap="gray", vmin=0, vmax=255)
+    ejes[i, 0].set_title(f"{id_imagen}: original", fontsize=10)
+    for j, (nombre, (mascara, fibras)) in enumerate(versiones, start=1):
+        ejes[i, j].imshow(img[zoom], cmap="gray", vmin=0, vmax=255)
+        rojo_encima(ejes[i, j], fibras[zoom], (0, 0.8, 1))
+        rojo_encima(ejes[i, j], mascara[zoom])
+        ejes[i, j].set_title(f"{nombre} ({mascara.sum()} px de marca)", fontsize=10)
+for eje in ejes.ravel():
+    eje.axis("off")
+plt.suptitle("Histéresis: menos falsos positivos sobre fibras\n"
+             "(zoom de 161 × 161 px; rojo = marca, celeste = fibra descartada)", y=0.995)
+plt.tight_layout(rect=[0, 0, 1, 0.985])
+guardar_figura("02c_revision_histeresis.png", dpi=90)
+
+# ---------------------------------------------------------------------------
 # BLOQUE 5. Resultado sobre las 761 imágenes.
 # Las imágenes ya se limpiaron y guardaron en el bloque 0, con el método de
 # marcas.py. Acá se resume cuánto de cada imagen ocupaban las marcas.
@@ -551,7 +752,11 @@ print(f"- PSNR mediano: Telea {numero(np.median(psnr_telea), 2)} dB, "
       f"biharmónico {numero(np.median(psnr_bih), 2)} dB.")
 print(f"- Imágenes limpias guardadas: {len(df)} (los pasos siguientes las leen con cargar_limpia).")
 print("- Limitaciones:")
-print("  * Marcas sobre tejido muy brillante: sobresalen menos de 100 y no se detectan.")
+en_140 = (brillo >= 140) & (brillo < 160)
+print("  * Cruces sobre tejido de 140 o más: siguen sin detectarse "
+      f"({numero(100 * detectada[en_140].mean(), 1)} % en 140–159 y "
+      f"{numero(100 * detectada[brillo >= 160].mean(), 1)} % en 160 o más),")
+print("    porque no tienen ningún píxel con top-hat >= 100 del cual colgarse.")
 print("  * Marcas pegadas a fibras: se unen en un solo objeto largo y horizontal,")
 print("    que puede descartarse como fibra.")
 print("  * Las 16 imágenes con color: se pasan a gris y las marcas de color pueden")

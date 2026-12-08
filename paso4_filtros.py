@@ -2,6 +2,9 @@
 # Suavizar el speckle con el filtro de Lee y medir qué le hace a la imagen:
 # cuánto suaviza el tejido, cuánto conserva el borde de la lesión y cuánto
 # afecta la textura. Siempre comparado con la imagen sin filtrar.
+# Después (bloque 4) se compara Lee con un filtro wavelet a igual suavizado:
+# el suavizado equivalente se busca con las imágenes de ajuste y se comparan
+# con las de evaluación (la misma separación que el paso 5, ver comun.py).
 # Se usan las imágenes con lesión (benignas y malignas) válidas del paso 1,
 # limpias de marcas (las guardó el paso 2).
 # Se corre desde la carpeta del proyecto:  python3 paso4_filtros.py
@@ -13,6 +16,8 @@
 #   02a_contraste_borde.png     contraste de borde sin filtrar contra con Lee, por imagen
 #   02b_textura_glcm.png        contraste y energía de la GLCM en lesión y tejido, sin y con Lee
 #   03_efecto_lee.png           zoom sobre un borde, perfil de grises y ganancia de ENL
+#   04a_lee_vs_wavelet.png      ganancia de ENL vs. contraste de borde de cada filtro y factor (ajuste)
+#   04b_lee_vs_wavelet_ejemplo.png  un recorte sin filtrar, con Lee x1 y con la wavelet equivalente
 
 import os
 
@@ -25,14 +30,15 @@ from scipy import ndimage
 from scipy.stats import wilcoxon, mannwhitneyu
 from skimage.feature import graycomatrix, graycoprops
 
-from comun import armar_tabla, agregar_grupos, cargar_limpia
-from filtros import filtro_lee, varianza_ruido, abanico
+from comun import armar_tabla, agregar_grupos, cargar_limpia, separar_ajuste_evaluacion
+from filtros import filtro_lee, filtro_wavelet, varianza_ruido, abanico
 
 CARPETA_SALIDA = "outputs/paso4_filtros"
 os.makedirs(CARPETA_SALIDA, exist_ok=True)
 
 df = agregar_grupos(armar_tabla())
 df = df[df["clase"] != "normal"].reset_index(drop=True)   # imágenes con lesión
+df = separar_ajuste_evaluacion(df)   # columna 'subconjunto': ajuste / evaluación (para el bloque 4)
 N = len(df)
 
 # Parches de tejido elegidos en el paso 3 (solo los de imágenes con lesión)
@@ -42,7 +48,7 @@ parches = parches[parches["id"].isin(df["id"])]
 TAM_PARCHE = 32
 VENTANA_LEE = 7
 NOMBRES = ["sin filtrar", "lee"]
-COLORES = {"sin filtrar": "tab:gray", "lee": "tab:orange"}
+COLORES = {"sin filtrar": "tab:gray", "lee": "tab:orange", "wavelet": "tab:blue"}
 
 # Varianza del ruido que usa Lee.
 #   True:  un solo valor, el que midió el paso 3 en parches de tejido homogéneo
@@ -356,7 +362,7 @@ guardar_figura("02b_textura_glcm.png")
 # ---------------------------------------------------------------------------
 titulo("BLOQUE 3. Efecto de Lee (figura)")
 
-ID_EFECTO = "benign (1)"
+ID_EFECTO = "benign (38)"
 MEDIO_ZOOM = 40   # recorte de 81 x 81 px
 limpia, lesion, mascara_marcas = cargar_limpia(df[df["id"] == ID_EFECTO].iloc[0], con_marcas=True)
 versiones, _ = versiones_de(limpia, mascara_marcas)
@@ -410,6 +416,184 @@ for nombre in NOMBRES:
     perfil = versiones[nombre][zoom][MEDIO_ZOOM]
     print(f"  {nombre:12s} desvío del perfil en el tejido = {numero(perfil[perfil_tejido].std(), 1):>5s}   "
           f"salto del borde = {numero(perfil[perfil_lesion].mean() - perfil[perfil_tejido].mean(), 1)}")
+
+
+# ---------------------------------------------------------------------------
+# BLOQUE 4. Lee vs. wavelet.
+# Los dos filtros tienen un "factor" que dice cuánto suavizan (filtros.py):
+#   - Lee: factor x varianza del ruido;
+#   - wavelet: sigma = factor x desvío del ruido.
+# Factor 1 = el ruido que midió el paso 3. Para cada filtro y factor medimos,
+# en las imágenes con lesión:
+#   a) ganancia de ENL en los parches de tejido del paso 3 (mediana);
+#   b) contraste de borde, el mismo cálculo de antes (mediana).
+# Para que no tarde se filtra solo un recorte: la lesión y su anillo con 30 px
+# de margen (para el contraste), y cada parche con 30 px de margen (para el
+# ENL, que se mide en los 32 x 32 del centro). Con 30 px de margen el filtro
+# ve alrededor de la zona medida lo mismo que vería en la imagen entera.
+#
+# Cómo se elige la intensidad: el contraste de borde NO sirve para elegirla.
+# Es borde ÷ tejido, y al suavizar más se aplana el tejido y baja el
+# denominador, así que casi siempre sube (con factor 8, Lee ya es casi un
+# promedio de 7x7 y deja de ser adaptativo). Por eso Lee se usa con el ruido
+# medido en el paso 3 (factor 1), y la wavelet se compara a IGUAL suavizado:
+# el factor cuya ganancia de ENL en ajuste es la más parecida a la de Lee x1.
+#
+# Resultados SOLO con las imágenes de evaluación: ganancia de ENL y contraste
+# de borde (medianas) sin filtrar, Lee x1 y wavelet equivalente; Wilcoxon
+# pareado Lee vs. wavelet en el contraste de borde (mismas imágenes).
+# Figuras:
+#   04a: ganancia de ENL (x) contra contraste de borde (y) en ajuste, una curva
+#        por filtro con todos sus factores (muestra qué filtro queda arriba a
+#        cualquier suavizado), Lee x1 y la wavelet equivalente marcados, y la
+#        imagen sin filtrar como referencia.
+#   04b: el mismo recorte de una lesión sin filtrar, con Lee x1 y con la
+#        wavelet equivalente.
+# ---------------------------------------------------------------------------
+titulo("BLOQUE 4. Lee vs. wavelet")
+
+FILTROS = {"lee": filtro_lee, "wavelet": filtro_wavelet}
+FACTORES = {   # factores de cada curva; la wavelet tiene intermedios para encontrar su equivalente
+    "lee": [0.5, 1, 2, 4, 8, 16],
+    "wavelet": [0.5, 1, 2, 2.5, 3, 3.5, 4, 8, 16],
+}
+FACTOR_LEE = 1         # Lee con el ruido medido en el paso 3 (el que usa el paso 5)
+ID_EJEMPLO_WAVELET = "benign (100)"   # sin marcas sin borrar en el recorte (benign (209) tiene restos)
+MARGEN = 30
+VAR_RUIDO = VAR_RUIDO_PASO3
+
+
+def recorte_con_margen(region, forma):
+    """Caja que contiene la región, con MARGEN px de margen (sin salirse de la imagen)."""
+    filas_r, columnas_r = np.where(region)
+    return (slice(max(filas_r.min() - MARGEN, 0), min(filas_r.max() + 1 + MARGEN, forma[0])),
+            slice(max(columnas_r.min() - MARGEN, 0), min(columnas_r.max() + 1 + MARGEN, forma[1])))
+
+
+def contraste_de_borde(imagen, banda, anillo):
+    gradiente = np.hypot(ndimage.sobel(imagen, axis=0), ndimage.sobel(imagen, axis=1))
+    return gradiente[banda].mean() / gradiente[anillo].mean()
+
+
+def enl(x):
+    return (x.mean() / x.std()) ** 2
+
+
+# Recortes de todas las imágenes (se leen una sola vez)
+recortes_borde, recortes_parche = [], []
+for _, fila in df.iterrows():
+    limpia, lesion = cargar_limpia(fila)
+    contorno = lesion & ~ndimage.binary_erosion(lesion)
+    banda = ndimage.binary_dilation(contorno, np.ones((3, 3)))
+    anillo = (ndimage.distance_transform_edt(~lesion) >= 5) & (ndimage.distance_transform_edt(~lesion) <= 20) & abanico(limpia)
+    caja = recorte_con_margen(lesion | anillo, limpia.shape)
+    recortes_borde.append((fila["subconjunto"], limpia[caja], banda[caja], anillo[caja]))
+    for _, parche in parches[parches["id"] == fila["id"]].iterrows():
+        region = np.zeros(limpia.shape, dtype=bool)
+        region[parche["y"]:parche["y"] + TAM_PARCHE, parche["x"]:parche["x"] + TAM_PARCHE] = True
+        caja = recorte_con_margen(region, limpia.shape)
+        recortes_parche.append((fila["subconjunto"], limpia[caja], region[caja]))
+
+sub_borde = np.array([r[0] for r in recortes_borde])
+sub_parche = np.array([r[0] for r in recortes_parche])
+print(f"Imágenes: {len(recortes_borde)} (ajuste {(sub_borde == 'ajuste').sum()}, "
+      f"evaluación {(sub_borde == 'evaluación').sum()});  parches de tejido: {len(recortes_parche)} "
+      f"(ajuste {(sub_parche == 'ajuste').sum()}, evaluación {(sub_parche == 'evaluación').sum()})")
+
+
+def medir(filtro, factor):
+    """Contraste de borde de cada imagen y ganancia de ENL de cada parche.
+    filtro = None: la imagen sin filtrar."""
+    def aplicar(x):
+        return x.astype(float) if filtro is None else filtro(x, VAR_RUIDO, factor)
+    contrastes = np.array([contraste_de_borde(aplicar(x), banda, anillo) for _, x, banda, anillo in recortes_borde])
+    ganancias = np.array([enl(aplicar(x)[centro]) / enl(x[centro].astype(float)) for _, x, centro in recortes_parche])
+    return contrastes, ganancias
+
+
+def medianas(contrastes, ganancias, subconjunto):
+    return np.median(ganancias[sub_parche == subconjunto]), np.median(contrastes[sub_borde == subconjunto])
+
+
+sin_filtro = medir(None, 1)
+resultados = {(nombre, f): medir(filtro, f) for nombre, filtro in FILTROS.items() for f in FACTORES[nombre]}
+
+# Tabla de todos los factores (ajuste)
+print(f"\nAjuste: medianas por filtro y factor (varianza del ruido = {numero(VAR_RUIDO, 1)}, desvío = {numero(np.sqrt(VAR_RUIDO), 2)})")
+print("   Filtro      Factor   Ganancia de ENL   Contraste de borde")
+enl_sf, contraste_sf = medianas(*sin_filtro, "ajuste")
+print(f"   sin filtrar      —   {numero(enl_sf, 2):>15s}   {numero(contraste_sf, 3):>18s}")
+for (nombre, factor) in resultados:
+    g, c = medianas(*resultados[(nombre, factor)], "ajuste")
+    print(f"   {nombre:10s} {numero(factor):>7s}   {numero(g, 2):>15s}   {numero(c, 3):>18s}")
+
+# Wavelet equivalente: la ganancia de ENL en ajuste más parecida a la de Lee x1
+enl_lee_ajuste = medianas(*resultados[("lee", FACTOR_LEE)], "ajuste")[0]
+factor_wavelet = min(FACTORES["wavelet"],
+                     key=lambda f: abs(medianas(*resultados[("wavelet", f)], "ajuste")[0] - enl_lee_ajuste))
+print(f"\nGanancia de ENL de Lee x{FACTOR_LEE} en ajuste: {numero(enl_lee_ajuste, 3)}")
+print(f"Wavelet equivalente (ganancia de ENL más parecida): factor {numero(factor_wavelet)} "
+      f"(ganancia {numero(medianas(*resultados[('wavelet', factor_wavelet)], 'ajuste')[0], 3)})")
+
+# Resultados en evaluación
+comparados = {"lee": FACTOR_LEE, "wavelet": factor_wavelet}
+print(f"\nEvaluación ({(sub_borde == 'evaluación').sum()} imágenes, {(sub_parche == 'evaluación').sum()} parches):")
+print("   Filtro                  Ganancia de ENL   Contraste de borde")
+enl_sf, contraste_sf = medianas(*sin_filtro, "evaluación")
+print(f"   sin filtrar             {numero(enl_sf, 2):>15s}   {numero(contraste_sf, 3):>18s}")
+for nombre, factor in comparados.items():
+    g, c = medianas(*resultados[(nombre, factor)], "evaluación")
+    print(f"   {nombre + ' (factor ' + numero(factor) + ')':22s}  {numero(g, 2):>15s}   {numero(c, 3):>18s}")
+en_evaluacion = sub_borde == "evaluación"
+c_lee = resultados[("lee", FACTOR_LEE)][0][en_evaluacion]
+c_wav = resultados[("wavelet", factor_wavelet)][0][en_evaluacion]
+estadistico, p = wilcoxon(c_lee, c_wav)
+print(f"\n   Contraste de borde, Wilcoxon pareado Lee vs. wavelet (n = {len(c_lee)} imágenes): "
+      f"W = {numero(estadistico, 1)}   {formato_p(p)}")
+print(f"   Gana Lee en el {numero(100 * (c_lee > c_wav).mean(), 1)} % de las imágenes; "
+      f"gana la wavelet en el {numero(100 * (c_wav > c_lee).mean(), 1)} %")
+
+# 04a: ganancia de ENL vs. contraste de borde (ajuste)
+fig, eje = plt.subplots(figsize=(9, 6))
+enl_sf, contraste_sf = medianas(*sin_filtro, "ajuste")
+eje.plot(enl_sf, contraste_sf, "s", color=COLORES["sin filtrar"], markersize=10, label="sin filtrar")
+eje.axvline(enl_lee_ajuste, color="black", linestyle=":", linewidth=1,
+            label=f"ganancia de ENL de Lee x{FACTOR_LEE} = {numero(enl_lee_ajuste, 2)}")
+for nombre in FILTROS:
+    puntos = np.array([medianas(*resultados[(nombre, f)], "ajuste") for f in FACTORES[nombre]])
+    eje.plot(puntos[:, 0], puntos[:, 1], "o-", color=COLORES[nombre], linewidth=2, markersize=6, label=nombre)
+    for f, (x, y) in zip(FACTORES[nombre], puntos):
+        eje.annotate(f"x{numero(f)}", (x, y), textcoords="offset points", xytext=(6, -12), fontsize=9)
+        if f == comparados[nombre]:
+            eje.plot(x, y, "o", markersize=16, markerfacecolor="none", markeredgecolor=COLORES[nombre],
+                     markeredgewidth=2.5, label=f"{nombre} x{numero(f)} (comparado)")
+eje.set_xlabel("Ganancia de ENL en el tejido (mediana; más = suaviza más)")
+eje.set_ylabel("Contraste de borde (mediana)")
+eje.xaxis.set_major_formatter(lambda v, _: numero(v, 2))   # coma decimal
+eje.yaxis.set_major_formatter(lambda v, _: numero(v, 2))
+eje.set_title(f"Lee vs. wavelet en las {(sub_borde == 'ajuste').sum()} imágenes de ajuste\n"
+              "(cada punto es un factor; se comparan a igual ganancia de ENL)")
+eje.legend(fontsize=9)
+eje.spines[["top", "right"]].set_visible(False)
+plt.tight_layout()
+guardar_figura("04a_lee_vs_wavelet.png")
+
+# 04b: el mismo recorte sin filtrar, con Lee x1 y con la wavelet equivalente
+limpia, lesion = cargar_limpia(df[df["id"] == ID_EJEMPLO_WAVELET].iloc[0])
+filas_l, columnas_l = np.where(lesion)
+caja = (slice(max(filas_l.min() - 60, 0), filas_l.max() + 60),
+        slice(max(columnas_l.min() - 60, 0), columnas_l.max() + 60))
+paneles = [("sin filtrar", limpia.astype(float))] + \
+          [(f"{nombre} (factor {numero(factor)})", FILTROS[nombre](limpia, VAR_RUIDO, factor))
+           for nombre, factor in comparados.items()]
+fig, ejes = plt.subplots(1, 3, figsize=(16, 5.5))
+for eje, (nombre, imagen) in zip(ejes, paneles):
+    eje.imshow(imagen[caja], cmap="gray", vmin=0, vmax=255)
+    eje.set_title(nombre)
+    eje.axis("off")
+plt.suptitle(f"{ID_EJEMPLO_WAVELET} (recorte alrededor de la lesión): sin filtrar, Lee y wavelet a igual suavizado")
+plt.tight_layout()
+guardar_figura("04b_lee_vs_wavelet_ejemplo.png", dpi=110)
 
 
 # ---------------------------------------------------------------------------

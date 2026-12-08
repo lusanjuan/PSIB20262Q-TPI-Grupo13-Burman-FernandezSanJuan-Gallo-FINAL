@@ -1,7 +1,8 @@
 # filtros.py
-# Filtro de Lee para suavizar el speckle (el filtro adaptativo para speckle
-# visto en clase), y las funciones que necesita.
-# Se importa así:  from filtros import filtro_lee, ruido_para_lee, abanico
+# Filtros para suavizar el speckle: Lee (el filtro adaptativo para speckle
+# visto en clase) y wavelet (la técnica novedosa del trabajo), y las funciones
+# que necesitan.
+# Se importa así:  from filtros import filtro_lee, filtro_wavelet, ruido_para_lee, abanico
 #
 # Ventana de 7x7: la misma con la que el paso 3 midió la varianza del ruido.
 # Lee compara la varianza de cada ventana con la del ruido, así que las dos
@@ -12,6 +13,7 @@ from functools import lru_cache
 
 import numpy as np
 from scipy import ndimage
+from skimage.restoration import denoise_wavelet
 
 VENTANA = 7
 
@@ -75,18 +77,50 @@ def ruido_para_lee(img, mascara_marcas):
 #   salida es la media: suaviza mucho, porque esa variación es solo speckle.
 # - Si la ventana varía mucho más que el ruido (un borde), k ≈ 1 y la salida
 #   es el píxel original: casi no toca los bordes.
+# factor: multiplica la varianza del ruido (1 = la del paso 3; más alto =
+# suaviza más). El paso 4 prueba varios.
 # peso_lee devuelve el k de cada píxel (lo usan las figuras del paso 4).
 # filtro_lee devuelve una imagen float (sin redondear), del mismo tamaño que la entrada.
 # ---------------------------------------------------------------------------
-def peso_lee(img, var_ruido):
+def peso_lee(img, var_ruido, factor=1):
     _, v = media_y_varianza_local(img)
     k = np.zeros_like(v)
     hay_variacion = v > 0
-    k[hay_variacion] = np.maximum(0, (v[hay_variacion] - var_ruido) / v[hay_variacion])
+    k[hay_variacion] = np.maximum(0, (v[hay_variacion] - factor * var_ruido) / v[hay_variacion])
     return k
 
 
-def filtro_lee(img, var_ruido):
+def filtro_lee(img, var_ruido, factor=1):
     m, _ = media_y_varianza_local(img)
-    k = peso_lee(img, var_ruido)
+    k = peso_lee(img, var_ruido, factor)
     return m + k * (img.astype(float) - m)
+
+
+# ---------------------------------------------------------------------------
+# Filtro wavelet (BayesShrink, umbral suave).
+# La transformada wavelet descompone la imagen en detalles de distintas
+# escalas (finos, medianos, gruesos) más una versión borrosa. Los detalles
+# finos, del tamaño del ruido, se achican (o se anulan si son chicos) y los
+# grandes, como un borde, casi no se tocan; después se reconstruye la imagen.
+# BayesShrink elige cuánto achicar en cada escala según el desvío del ruido.
+# - sigma = factor x desvío del ruido, con desvío = raíz de la varianza del
+#   paso 3 (en grises de 0 a 255). La imagen se pasa a 0–1 (÷ 255) y el sigma
+#   también, y la salida vuelve a 0–255.
+# - Wavelet "sym4" y no la Haar (db1) por defecto: la Haar deja artefactos en
+#   bloques, sobre todo en los bordes.
+# - 3 niveles fijos: con niveles automáticos dependería del tamaño de la imagen,
+#   y el paso 4 filtra recortes de tamaños distintos.
+# Devuelve una imagen float (sin redondear), del mismo tamaño que la entrada,
+# recortada a 0–255 (en los saltos fuertes, como el borde negro del abanico,
+# la reconstrucción rebota un poco por debajo de 0 y por encima de 255).
+# ---------------------------------------------------------------------------
+WAVELET = "sym4"
+NIVELES_WAVELET = 3
+
+
+def filtro_wavelet(img, var_ruido, factor=1):
+    sigma = factor * np.sqrt(var_ruido) / 255
+    salida = denoise_wavelet(img.astype(float) / 255, sigma=sigma, wavelet=WAVELET,
+                             mode="soft", wavelet_levels=NIVELES_WAVELET,
+                             method="BayesShrink", channel_axis=None, rescale_sigma=False)
+    return np.clip(salida * 255, 0, 255)

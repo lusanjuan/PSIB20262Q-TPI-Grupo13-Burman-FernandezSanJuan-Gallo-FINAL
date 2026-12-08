@@ -8,3 +8,4 @@ scikit-learn
 opencv-python-headless
 streamlit
 streamlit-image-coordinates
+PyWavelets

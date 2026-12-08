@@ -8,8 +8,8 @@
 
 import numpy as np
 import cv2
+from PIL import Image
 from scipy import ndimage
-from skimage.feature import graycomatrix, graycoprops
 from skimage.measure import regionprops
 from skimage.draw import ellipse
 
@@ -47,14 +47,41 @@ def mancha_del_clic(mascara, clic):
 # Homogeneidad = suma de P(i, j) / (1 + (i − j)²): alta cuando los vecinos
 # tienen grises parecidos (textura pareja).
 # ---------------------------------------------------------------------------
+def matriz_coocurrencia(niveles, n_niveles, desplazamiento):
+    """GLCM simétrica para un desplazamiento (filas, columnas): cuenta cuántas
+    veces el nivel i tiene al vecino desplazado con nivel j, y suma la
+    transpuesta (así el par (i, j) y el (j, i) cuentan igual). Hace lo mismo
+    que graycomatrix(..., symmetric=True) de scikit-image, en numpy."""
+    df, dc = desplazamiento
+    h, w = niveles.shape
+    origen = niveles[max(0, -df):h - max(0, df), max(0, -dc):w - max(0, dc)]
+    vecino = niveles[max(0, df):h - max(0, -df), max(0, dc):w - max(0, -dc)]
+    conteo = np.bincount(origen.ravel().astype(int) * n_niveles + vecino.ravel().astype(int),
+                         minlength=n_niveles ** 2).reshape(n_niveles, n_niveles)
+    return conteo + conteo.T
+
+
 def homogeneidad_glcm(imagen, region):
     niveles = np.clip(np.floor(imagen / 8), 0, 31).astype(np.uint8)
     niveles[~region] = 32
-    angulos = [0, np.pi / 4, np.pi / 2, 3 * np.pi / 4]
-    P = graycomatrix(niveles, distances=[1], angles=angulos, levels=33, symmetric=True)
-    P = P[:32, :32, :, :].astype(float)
-    P = P / P.sum(axis=(0, 1), keepdims=True)
-    return graycoprops(P, "homogeneity").mean()
+    i, j = np.indices((32, 32))
+    valores = []
+    # distancia 1 en los 4 ángulos: 0°, 45°, 90° y 135°
+    for desplazamiento in [(0, 1), (-1, 1), (-1, 0), (-1, -1)]:
+        P = matriz_coocurrencia(niveles, 33, desplazamiento)[:32, :32].astype(float)
+        P = P / P.sum()
+        valores.append((P / (1 + (i - j) ** 2)).sum())
+    return float(np.mean(valores))
+
+
+# ---------------------------------------------------------------------------
+# Anillo de tejido alrededor de la lesión: de 5 a 20 px por fuera del borde,
+# dentro del abanico. Los 5 px de margen evitan medir el borde mismo.
+# Lo usan la ecogenicidad y la homogeneidad.
+# ---------------------------------------------------------------------------
+def anillo_alrededor(img, lesion):
+    distancia = ndimage.distance_transform_edt(~lesion)
+    return (distancia >= 5) & (distancia <= 20) & abanico(img)
 
 
 # ---------------------------------------------------------------------------
@@ -84,9 +111,8 @@ def descriptores(img, lesion):
     fila0, columna0, fila1, columna1 = props.bbox       # fila1 y columna1 no incluidas
     alto, ancho = fila1 - fila0, columna1 - columna0
 
-    distancia = ndimage.distance_transform_edt(~lesion)
     dentro = abanico(img)
-    anillo = (distancia >= 5) & (distancia <= 20) & dentro
+    anillo = anillo_alrededor(img, lesion)
 
     # Rectángulos para la sombra
     debajo = np.zeros(img.shape, dtype=bool)
@@ -131,3 +157,32 @@ def iou_elipse(lesion):
                               shape=lesion.shape, rotation=props.orientation)
     elipse[filas, columnas] = True
     return (lesion & elipse).sum() / (lesion | elipse).sum()
+
+
+# Recorte del aspecto de la lesión para la PCA (paso 6, bloque 6, y la interfaz): un cuadrado centrado
+# en la caja de la máscara, de lado 1,6 veces el tamaño de la lesión + 16 px
+# (así entran el borde, el tejido de alrededor y parte de la sombra), achicado
+# a 32 x 32 px. Solo se usa la máscara para ubicar el recorte (su centro y su
+# tamaño), no su contorno. Lo que cae fuera del abanico (el negro sin señal,
+# por ejemplo debajo de una lesión profunda) se rellena con la mediana del
+# tejido del recorte, para que la PCA no confunda ese negro con sombra
+# acústica (rellenar=False solo se usa como control en el bloque 6).
+# Cada recorte se normaliza (media 0, desvío 1) para que no importe la
+# ganancia ni el brillo general de la imagen.
+LADO_RECORTE = 32
+
+
+def recorte_lesion(img, mascara, dentro_abanico, rellenar=True):
+    filas, columnas = np.where(mascara)
+    centro_f, centro_c = (filas.min() + filas.max()) // 2, (columnas.min() + columnas.max()) // 2
+    medio = int(0.8 * max(np.ptp(filas), np.ptp(columnas))) + 8
+    ampliada = np.pad(img.astype(float), medio, mode="reflect")   # por si el cuadrado se sale de la imagen
+    cuadrado = ampliada[centro_f:centro_f + 2 * medio, centro_c:centro_c + 2 * medio].copy()
+    if rellenar:
+        afuera = np.pad(~dentro_abanico, medio, mode="constant", constant_values=True)
+        afuera = afuera[centro_f:centro_f + 2 * medio, centro_c:centro_c + 2 * medio]
+        if (~afuera).any():
+            cuadrado[afuera] = np.median(cuadrado[~afuera])
+    chico = np.array(Image.fromarray(np.clip(cuadrado, 0, 255).astype(np.uint8)).resize(
+        (LADO_RECORTE, LADO_RECORTE), Image.BILINEAR), dtype=float)
+    return ((chico - chico.mean()) / (chico.std() + 1e-9)).ravel()

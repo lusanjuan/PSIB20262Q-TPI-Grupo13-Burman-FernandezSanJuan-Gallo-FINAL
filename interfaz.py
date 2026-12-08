@@ -2,8 +2,8 @@
 
 Permite cargar una ecografía, marcar la lesión con un clic (la semilla de la segmentación) y ver
 cada paso del método: las marcas del ecógrafo que se borraron (paso 2), el filtro de Lee
-(pasos 3 y 4), la segmentación (paso 5) y los descriptores con la clasificación
-benigna/maligna (paso 6).
+(pasos 3 y 4), la segmentación (paso 5) y la clasificación benigna/maligna con el modelo
+final del paso 6 (Random Forest con los 5 descriptores y 10 componentes PCA del aspecto).
 
 Uso, desde la carpeta del proyecto y con el entorno activado:
 
@@ -44,6 +44,7 @@ TOLERANCIA_ENTRENAMIENTO = int(metodo.TOLERANCIA)   # la tolerancia elegida en e
 NOMBRES_DESCRIPTORES = {
     "circularidad": "Circularidad", "alto/ancho": "Alto / ancho", "ecogenicidad": "Ecogenicidad",
     "sombra": "Sombra posterior", "homogeneidad": "Homogeneidad",
+    "aspecto (PCA)": "Aspecto de la lesión (10 componentes PCA)",
 }
 
 
@@ -55,14 +56,14 @@ def version_del_metodo():
     los pasos 5 y 6 y subirlos), la caché se descarta y se recalcula todo, en vez
     de seguir mostrando el modelo viejo."""
     huella = hashlib.md5()
-    for ruta in [metodo.RUTA_DESCRIPTORES, metodo.RUTA_PARAMETROS, metodo.RUTA_GRUPOS, metodo.__file__]:
+    for ruta in [metodo.RUTA_DESCRIPTORES, metodo.RUTA_RECORTES, metodo.RUTA_PARAMETROS, metodo.__file__]:
         if os.path.exists(ruta):
             with open(ruta, "rb") as archivo:
                 huella.update(archivo.read())
     return huella.hexdigest()
 
 
-@st.cache_resource(show_spinner="Entrenando el clasificador con los descriptores del paso 6...")
+@st.cache_resource(show_spinner="Entrenando el clasificador (Random Forest con descriptores y PCA, como en el paso 6)...")
 def entrenar_modelo(version):
     return metodo.entrenar()
 
@@ -250,7 +251,7 @@ with st.sidebar:
         st.session_state["semilla"] = (nombre, tuple(int(v) for v in metodo.semilla_desde_mascara(mascara_manual)))
 
     lado = st.select_slider(
-        "Tamaño de la ventana (px)", options=[150, 200, 250, 300, 400, 500], value=LADO_ENTRENAMIENTO,
+        "Ventana del crecimiento de regiones (px)", options=[150, 200, 250, 300, 400, 500], value=LADO_ENTRENAMIENTO,
         help="La segmentación crece solo dentro de un cuadrado de este lado centrado en el clic. Si la lesión es "
              "más grande, queda cortada en línea recta: agrandá la ventana. Con ventanas grandes puede derramarse "
              f"al tejido de alrededor. El modelo se entrenó con {LADO_ENTRENAMIENTO} px.")
@@ -337,7 +338,7 @@ with col_resultado:
                    f'del contorno</div>', unsafe_allow_html=True)
         st.caption("**Coincidencia con el radiólogo** (coeficiente de Dice): cuánto se superpone nuestra segmentación "
                    "(verde) con el contorno que dibujó el médico (amarillo). 100 % = idénticas, 0 % = no se tocan. "
-                   "En promedio el método logra alrededor de 65 %.")
+                   "En promedio el método logra alrededor de 70 %.")
 
     zona = recorte(mascara, img.shape)
     vista = a_rgb(resultado["imagen_limpia"])
@@ -354,8 +355,8 @@ with col_resultado:
 
 st.divider()
 st.subheader("Cada paso del método")
-tab_marcas, tab_lee, tab_desc, tab_como = st.tabs(
-    ["1. Marcas del ecógrafo", "2. Filtro de Lee", "3. Descriptores", "Cómo funciona"])
+tab_marcas, tab_lee, tab_desc, tab_pca, tab_como = st.tabs(
+    ["1. Marcas del ecógrafo", "2. Filtro de Lee", "3. Por qué decidió así", "4. Aspecto (PCA)", "Cómo funciona"])
 
 with tab_marcas:
     marcas = resultado["marcas"]
@@ -365,8 +366,9 @@ with tab_marcas:
             width="stretch")
     b.image(resultado["imagen_limpia"], caption="Limpia: las marcas se rellenaron por inpainting biharmónico",
             width="stretch", clamp=True)
-    st.caption("Paso 2: top-hat (disco de radio 3) + umbral 100 + descarte de fibras + dilatación de 2 px. "
-               "Las marcas sobre tejido claro (más de ~120 de gris) pueden no detectarse.")
+    st.caption("Paso 2: top-hat (disco de radio 3) + histéresis (umbral fuerte 100, débil 60) + descarte de "
+               "fibras + dilatación de 2 px. Las marcas sobre tejido muy claro (140 de gris o más) pueden no "
+               "detectarse.")
 
 with tab_lee:
     columnas = st.columns(3)
@@ -385,29 +387,59 @@ with tab_lee:
 with tab_desc:
     valores, ref, aportes = resultado["descriptores"], entrenado["referencia"], resultado["aportes"]
     filas = []
-    for clave, valor in valores.items():
-        aporte = aportes[clave]
-        if abs(aporte) < 0.1:
+    for clave, aporte in aportes.items():
+        es_descriptor = clave in valores
+        if abs(aporte) < 0.02:
             hacia = "casi nada"
         else:
             hacia = "maligna" if aporte > 0 else "benigna"
-        filas.append({"Descriptor": NOMBRES_DESCRIPTORES.get(clave, clave), "Esta lesión": valor,
-                      "Mediana benignas": ref["benign"][clave], "Mediana malignas": ref["malignant"][clave],
-                      "Aporte": aporte, "Empuja hacia": hacia})
-    tabla = pd.DataFrame(filas).set_index("Descriptor")
+        filas.append({"Variable": NOMBRES_DESCRIPTORES.get(clave, clave),
+                      "Esta lesión": valores[clave] if es_descriptor else np.nan,
+                      "Mediana benignas": ref["benign"][clave] if es_descriptor else np.nan,
+                      "Mediana malignas": ref["malignant"][clave] if es_descriptor else np.nan,
+                      "Aporte (puntos de %)": 100 * aporte, "Empuja hacia": hacia})
+    tabla = pd.DataFrame(filas).set_index("Variable")
     st.dataframe(tabla.style.format({"Esta lesión": "{:.3f}", "Mediana benignas": "{:.3f}",
-                                     "Mediana malignas": "{:.3f}", "Aporte": "{:+.2f}"}))
-    puntaje = resultado["constante"] + sum(aportes.values())
-    st.caption(f"Cómo decide: puntaje = constante ({resultado['constante']:+.2f}) + suma de los aportes "
-               f"({sum(aportes.values()):+.2f}) = **{puntaje:+.2f}**. Probabilidad de maligna = "
-               f"1 / (1 + e^(−puntaje)) = **{100 * resultado['probabilidad_maligna']:.0f} %**. "
-               "Cada aporte es el peso que el modelo le da al descriptor por cuánto se aleja esta lesión del "
-               "promedio (en desvíos): positivo empuja hacia maligna, negativo hacia benigna. Por eso no alcanza "
-               "con mirar a qué mediana se parece cada valor: un descriptor puede parecerse a las benignas y "
-               "pesar muy poco.")
+                                     "Mediana malignas": "{:.3f}", "Aporte (puntos de %)": "{:+.0f}"},
+                                    na_rep="ver pestaña 4"))
+    st.caption(f"Cómo leer el aporte: el Random Forest no tiene coeficientes, así que para cada variable se "
+               f"pregunta cuánto cambiaría la probabilidad si esta lesión tuviera un valor típico (la mediana de "
+               f"todas las lesiones de BUSI) en esa variable. Ejemplo: +10 quiere decir que, con un valor típico, "
+               f"la probabilidad sería 10 puntos más baja; esa variable empuja hacia maligna. Una lesión con todas "
+               f"las variables típicas tendría {100 * resultado['probabilidad_tipica']:.0f} %; esta tiene "
+               f"**{100 * resultado['probabilidad_maligna']:.0f} %**. Los aportes no suman exacto la diferencia, "
+               "porque el bosque combina variables (por ejemplo, alto/ancho alto pesa más si además hay sombra).")
     st.caption("Paso 6: 5 descriptores de forma (circularidad, alto/ancho), brillo (ecogenicidad), sombra posterior "
-               "y textura (homogeneidad), medidos sobre la imagen limpia sin filtrar. Las medianas son de las "
-               "lesiones de BUSI segmentadas con este mismo método.")
+               "y textura (homogeneidad), medidos sobre la imagen limpia sin filtrar, más el aspecto de la lesión "
+               "resumido con PCA (pestaña 4). Las medianas son de las lesiones de BUSI segmentadas con este "
+               "mismo método.")
+
+with tab_pca:
+    st.markdown("La PCA resume el **aspecto de la lesión y su entorno** en 10 números. Se toma un recorte "
+                "cuadrado alrededor de la lesión, se achica a 32 × 32 px y se normaliza el brillo. La PCA, "
+                "entrenada con las lesiones de BUSI, encontró los 10 patrones en que más se diferencian los "
+                "recortes (las componentes). Cada lesión se describe como una mezcla de esos patrones, y los 10 "
+                "pesos de la mezcla son las variables que recibe el Random Forest.")
+    pca = entrenado["modelo"][0].named_transformers_["pca"]
+    a, b = st.columns(2)
+    a.image(mapa_en_color(resultado["recorte"], minimo=-2.5, maximo=2.5), width="stretch",
+            caption="Recorte de esta lesión (32 × 32, brillo normalizado)")
+    b.image(mapa_en_color(resultado["reconstruccion"], minimo=-2.5, maximo=2.5), width="stretch",
+            caption=f"Lo que retienen las 10 componentes (reúnen el {100 * entrenado['varianza_pca']:.0f} % "
+                    "de la variación entre recortes)")
+    st.markdown("**Las primeras componentes y el peso de cada una en esta lesión**")
+    columnas = st.columns(5)
+    for i, columna in enumerate(columnas):
+        patron = pca.components_[i].reshape(metodo.LADO_RECORTE, metodo.LADO_RECORTE)
+        limite = np.abs(patron).max()
+        nombre = metodo.COMPONENTES[i]
+        columna.image(mapa_en_color(patron, minimo=-limite, maximo=limite), width="stretch",
+                      caption=f"Componente {i + 1} ({100 * pca.explained_variance_ratio_[i]:.0f} %): "
+                              f"esta lesión {resultado['componentes'][i]:+.1f} · mediana benignas "
+                              f"{entrenado['referencia']['benign'][nombre]:+.1f} · malignas "
+                              f"{entrenado['referencia']['malignant'][nombre]:+.1f}")
+    st.caption("Colores: amarillo = más claro que el promedio, violeta = más oscuro. Un peso positivo quiere decir "
+               "que la lesión se parece a ese patrón; uno negativo, a su opuesto (claro y oscuro invertidos).")
 
 with tab_como:
     st.markdown(f"""
@@ -415,12 +447,17 @@ with tab_como:
    por *inpainting* biharmónico.
 2. **Filtro de Lee** (pasos 3 y 4): suaviza el speckle donde la imagen varía como el ruido y conserva los bordes.
    La varianza del ruido se midió en el paso 3 en parches de tejido homogéneo.
-3. **Segmentación** (paso 5): crecimiento de regiones desde el clic sobre la imagen con Lee, tolerancia
-   {TOLERANCIA_ENTRENAMIENTO} niveles de gris, dentro de una ventana de {metodo.LADO} px alrededor del clic, y refinamiento
-   morfológico. En BUSI da Dice de alrededor de 0,65 en promedio.
-4. **Descriptores y clasificación** (paso 6): 5 descriptores y una regresión logística entrenada con las lesiones de
-   BUSI segmentadas de la misma forma. Con validación cruzada agrupada: AUC {m['auc']:.2f}, sensibilidad
-   {m['sensibilidad']:.2f}, especificidad {m['especificidad']:.2f}.
+3. **Segmentación** (paso 5): unión de dos métodos desde el clic, sobre la imagen con Lee: crecimiento de regiones
+   (tolerancia {TOLERANCIA_ENTRENAMIENTO} niveles de gris, ventana de {metodo.LADO} px) y Random Walker (ventana de
+   {getattr(metodo, "LADO_RW", "-")} px). Random Walker sigue mejor el borde pero a veces se queda corto; el crecimiento
+   de regiones casi nunca falla. La unión se queda con lo más lejos que llegó cada uno. En BUSI da Dice de
+   alrededor de 0,70 en promedio.
+4. **Descriptores y clasificación** (paso 6): 5 descriptores asociados a BI-RADS (circularidad, alto/ancho,
+   ecogenicidad, sombra posterior y homogeneidad) y 10 componentes PCA del aspecto de la lesión. Con esas 15
+   variables decide un Random Forest de 500 árboles, el modelo final del paso 6, entrenado con las lesiones de
+   BUSI segmentadas de la misma forma. Con validación cruzada agrupada (sin separar imágenes repetidas): AUC
+   {m['auc']:.2f}; con el umbral de 50 %, sensibilidad {m['sensibilidad']:.2f} y especificidad
+   {m['especificidad']:.2f}.
 
 **Limitaciones:** el resultado cambia según dónde se haga clic; lesiones más grandes que la ventana quedan
 cortadas (se puede agrandar, pero el modelo se entrenó con {metodo.LADO} px); los contornos de la segmentación
