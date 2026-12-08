@@ -1,7 +1,9 @@
 # descriptores.py
-# Funciones para el paso 6: huella para buscar duplicados, los 5 descriptores
-# de la lesión y la elipse equivalente de una máscara.
-# Se importa así:  from descriptores import huella, mancha_del_clic, descriptores, iou_elipse
+# Funciones para el paso 6 (y la interfaz): huella para buscar duplicados, los
+# 5 descriptores de la lesión, la elipse equivalente de una máscara y el
+# recorte de la lesión para la PCA.
+# Se importa así:  from descriptores import (huella, mancha_del_clic, descriptores, iou_elipse,
+#                                            recorte_lesion, LADO_RECORTE)
 #
 # Los descriptores se calculan sobre la imagen limpia SIN filtrar: el paso 4
 # mostró que Lee no mejora la textura, y así medimos los grises originales.

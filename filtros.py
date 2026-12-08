@@ -1,6 +1,7 @@
 # filtros.py
 # Filtros para suavizar el speckle: Lee (el filtro adaptativo para speckle
-# visto en clase) y wavelet (la técnica novedosa del trabajo), y las funciones
+# visto en clase) y wavelet (la alternativa con que se lo compara en el paso 4),
+# y las funciones
 # que necesitan.
 # Se importa así:  from filtros import filtro_lee, filtro_wavelet, ruido_para_lee, abanico
 #
