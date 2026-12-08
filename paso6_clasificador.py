@@ -44,6 +44,7 @@
 #   06f_resumen_modelos.png      AUC (IC 95 %) de todas las combinaciones con nuestra segmentación y matriz de confusión del modelo final
 #   07_sesgo_mascaras.png        IoU con la elipse y solidez de las máscaras, por clase (manual y nuestra)
 # Tabla:
+#   recortes_B.npz               recortes de 32 x 32 con nuestra segmentación (los usa la interfaz)
 #   descriptores.csv             los 5 descriptores de cada imagen, A y B, con su grupo de duplicados
 #   probabilidades_modelo_final.csv  probabilidad de maligna de cada imagen según el modelo final (validación cruzada)
 
@@ -78,7 +79,7 @@ from skimage.measure import regionprops
 
 from comun import armar_tabla, agregar_grupos, cargar_limpia
 from filtros import abanico
-from descriptores import huella, mancha_del_clic, descriptores, iou_elipse
+from descriptores import huella, mancha_del_clic, descriptores, iou_elipse, recorte_lesion, LADO_RECORTE
 
 CARPETA_SALIDA = "outputs/paso6_clasificador"
 CARPETA_SEGMENTACIONES = "outputs/paso5_segmentacion/segmentaciones"
@@ -182,35 +183,8 @@ def sensibilidad_especificidad(y, probabilidad, umbral):
 # ---------------------------------------------------------------------------
 titulo(f"Procesando las {len(df)} imágenes con lesión (tarda unos minutos)")
 
-# Recorte del aspecto de la lesión para la PCA (bloque 6): un cuadrado centrado
-# en la caja de la máscara, de lado 1,6 veces el tamaño de la lesión + 16 px
-# (así entran el borde, el tejido de alrededor y parte de la sombra), achicado
-# a 32 x 32 px. Solo se usa la máscara para ubicar el recorte (su centro y su
-# tamaño), no su contorno. Lo que cae fuera del abanico (el negro sin señal,
-# por ejemplo debajo de una lesión profunda) se rellena con la mediana del
-# tejido del recorte, para que la PCA no confunda ese negro con sombra
-# acústica (rellenar=False solo se usa como control en el bloque 6).
-# Cada recorte se normaliza (media 0, desvío 1) para que no importe la
-# ganancia ni el brillo general de la imagen.
-LADO_RECORTE = 32
-
-
-def recorte_lesion(img, mascara, dentro_abanico, rellenar=True):
-    filas, columnas = np.where(mascara)
-    centro_f, centro_c = (filas.min() + filas.max()) // 2, (columnas.min() + columnas.max()) // 2
-    medio = int(0.8 * max(np.ptp(filas), np.ptp(columnas))) + 8
-    ampliada = np.pad(img.astype(float), medio, mode="reflect")   # por si el cuadrado se sale de la imagen
-    cuadrado = ampliada[centro_f:centro_f + 2 * medio, centro_c:centro_c + 2 * medio].copy()
-    if rellenar:
-        afuera = np.pad(~dentro_abanico, medio, mode="constant", constant_values=True)
-        afuera = afuera[centro_f:centro_f + 2 * medio, centro_c:centro_c + 2 * medio]
-        if (~afuera).any():
-            cuadrado[afuera] = np.median(cuadrado[~afuera])
-    chico = np.array(Image.fromarray(np.clip(cuadrado, 0, 255).astype(np.uint8)).resize(
-        (LADO_RECORTE, LADO_RECORTE), Image.BILINEAR), dtype=float)
-    return ((chico - chico.mean()) / (chico.std() + 1e-9)).ravel()
-
-
+# El recorte del aspecto de la lesión para la PCA (recorte_lesion y
+# LADO_RECORTE) está en descriptores.py: lo usan este paso y la interfaz.
 
 huellas = []
 filas_A, filas_B, ious = [], [], []
@@ -371,6 +345,11 @@ tabla_descriptores = pd.concat([datos[["id", "clase", "grupo"]], A.add_prefix("A
                                 B.add_prefix("B ")], axis=1)
 tabla_descriptores.to_csv(os.path.join(CARPETA_SALIDA, "descriptores.csv"), index=False)
 print(f"Descriptores guardados en {os.path.join(CARPETA_SALIDA, 'descriptores.csv')}")
+# Recortes de 32 x 32 con nuestra segmentación: la interfaz entrena con ellos el
+# modelo final (Random Forest con descriptores + PCA), sin volver a leer el dataset.
+np.savez_compressed(os.path.join(CARPETA_SALIDA, "recortes_B.npz"), ids=datos["id"].to_numpy(),
+                    recortes=recortes["B (nuestra)"].astype(np.float32))
+print(f"Recortes guardados en {os.path.join(CARPETA_SALIDA, 'recortes_B.npz')}")
 
 for nombre, tabla in X_tablas.items():
     print(f"\n{nombre}")
